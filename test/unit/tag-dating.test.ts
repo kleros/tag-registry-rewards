@@ -556,7 +556,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine did not answer \(HTTP 503\)/)
     }
-    assert.match(verdicts.get("3")!.evidence, /not asked again in that round/)
+    assert.match(verdicts.get("3")!.evidence, /not asked again then/)
     assert.equal(asked("web.archive.org"), 6, "3 attempts for each of the first 2 entries, none for the others")
     assert.deepEqual(slept.filter((s) => s >= 30), [30, 90, 30, 90], "backing off 30 s, then 90 s")
   })
@@ -593,7 +593,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\)/)
     }
-    assert.match(verdicts.get("2")!.evidence, /its pages not asked again in that round/)
+    assert.match(verdicts.get("2")!.evidence, /its pages not asked again then/)
     for (const key of ["1", "2"]) {
       assert.ok(
         verdicts.get(key)!.evidence.endsWith(`; archived copies: https://web.archive.org/web/20250116091735/https://etherscan.io/address/${ADDRESS}`),
@@ -689,6 +689,8 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     const verdicts = await date([item({ key: "1" }), item({ key: "2", address: B })])
     for (const key of ["1", "2"]) assert.equal(verdicts.get(key)!.decision, "excluded")
     assert.ok(slept.some((s) => s >= 599 && s <= 600) && !slept.includes(240), "its 10 minutes, not 4")
+    const indexOf = (address: string) => requests.filter((r) => r.url.includes("/cdx/") && r.url.toLowerCase().includes(address)).length
+    assert.equal(indexOf(B), 1, "B's index not asked in the pass the archive asked to be left alone: only in round 2")
 
     slept = []
     route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { ...refusal, headers: { "retry-after": "3600" } } : answer(url, method))
@@ -734,7 +736,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(
       verdicts.get("3")!.evidence,
       new RegExp(
-        `its pages not asked again in that round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
+        `its pages not asked again then\\); still undated after 2 rounds, 4 minutes or more apart, ` +
           `2 of which did not ask it, the archive being down for the round or out of time; ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`
       ),
@@ -743,7 +745,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(
       verdicts.get("2")!.evidence,
       new RegExp(
-        `its pages not asked again in that round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
+        `its pages not asked again then\\); still undated after 2 rounds, 4 minutes or more apart, ` +
           `1 of which did not ask it, the archive being down for the round or out of time; ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${B}$`
       ),

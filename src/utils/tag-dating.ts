@@ -378,8 +378,9 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   // What an item's dating met (set as it goes, read once it returns): the
   // archive failing for it (it refused, did not answer, answered its index
   // inconsistently or ran out of time), its index contradicting itself,
-  // eth-labels not read, and how much the archive answered (`rank`: -1 out of
-  // time, 0 its index not answering, 1 its pages not all read, 2 all).
+  // eth-labels not read, and how much the archive answered (`rank`: 0 its
+  // index not answering, 1 its pages not all read, 2 all; half a step less
+  // when its time ran out).
   interface Met {
     archiveFailed: boolean
     contradicted: boolean
@@ -389,8 +390,13 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   let met: Met = { archiveFailed: false, contradicted: false, ethLabelsFailed: false, rank: 2 }
   // when the archive asked to be left alone until (ms), refusing with a Retry-After
   let leftAloneUntil = 0
+  // a refusal naming a wait stops the archive for the rest of the round, its index too
   const heedRefusal = (err: ArchiveUnreachable): void => {
-    if (err instanceof ArchiveRefuses && err.retryAfter !== null) leftAloneUntil = Math.max(leftAloneUntil, Date.now() + err.retryAfter * 1000)
+    if (!(err instanceof ArchiveRefuses) || err.retryAfter === null) return
+    leftAloneUntil = Math.max(leftAloneUntil, Date.now() + err.retryAfter * 1000)
+    const alone = `${err.message}, asking to be left alone until ${iso(Math.ceil(leftAloneUntil / 1000))}; not asked again then`
+    indexDown = indexDown || alone
+    pagesDown = pagesDown || alone
   }
   // an item's archive findings when it answered all it was asked, reused in a
   // round that dates the item again for eth-labels alone (`reuse`)
@@ -447,7 +453,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (!(err instanceof ArchiveUnreachable)) throw err
       heedRefusal(err)
       if (++indexFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in that round`
+        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again then`
         console.warn(`[explorer-dating] ${indexDown}`)
       }
       return unanswered(err.message)
@@ -488,7 +494,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (!(err instanceof ArchiveUnreachable)) throw err
       heedRefusal(err)
       if (++pageFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        pagesDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; its pages not asked again in that round`
+        pagesDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; its pages not asked again then`
         console.warn(`[explorer-dating] ${pagesDown}`)
       }
       return { ...findings, failure: err.message }
@@ -552,7 +558,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       heedRefusal(err)
       // counted with askArchive's: an index that keeps failing here stops too
       if (++indexFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in that round`
+        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again then`
         console.warn(`[explorer-dating] ${indexDown}`)
       }
       return failed(err.message)
@@ -573,7 +579,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     const archive = isEtherscanBuilt(item.host) ? await askArchive(item, sub) : null
     if (archive && (!archive.answered || archive.failure)) {
       met.archiveFailed = true
-      met.rank = /time budget for the run is spent/.test(archive.failure) ? -1 : archive.answered ? 1 : 0
+      met.rank = (archive.answered ? 1 : 0) - (budgetSpent() ? 0.5 : 0) // what it answered, less if out of time
     }
 
     // Why evidence of the tag before the submission cannot exclude against
@@ -755,6 +761,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (forLabels.length > 0 && asking > 0 && fits(ARCHIVE_RETRY_PAUSE_SECONDS + 60)) {
         items = forLabels
         pause = ARCHIVE_RETRY_PAUSE_SECONDS
+        noRoom = true // for the others
       } else {
         const entries = `${items.length} entr${items.length === 1 ? "y" : "ies"}`
         console.warn(`[explorer-dating] ${entries} left undated, and the Wayback Machine's time for the run leaves no room for another round`)
