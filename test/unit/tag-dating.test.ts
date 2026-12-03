@@ -310,13 +310,16 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     let cut = 1
     const answer = route
     route = (url, method) => (new URL(url).pathname === "/cdx/search/cdx" && cut-- > 0 ? { body: "" } : answer(url, method))
-    const verdict = (await date([item()])).get("a")!
+    const verdict = (await date([item()], { archiveRetryRounds: 0 })).get("a")!
     assert.equal(verdict.decision, "paid by default")
     assert.match(
       verdict.evidence,
       /never archived; eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's index listed copies of the page when asked again/
     )
     assert.ok(datedUnchecked(verdict), "a later run may decide it")
+    cut = 1
+    const settled = (await date([item()])).get("a")!
+    assert.equal(settled.decision, "kept", "the next round, its index answering in full, finds the copy that keeps it")
 
     copies[ADDRESS] = []
     const asked = requests.length
@@ -429,9 +432,14 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     let cut = 1
     const answer = route
     route = (url, method) => (new URL(url).searchParams.get("to") && cut-- > 0 ? { body: "" } : answer(url, method))
-    const verdict = (await date([item()])).get("a")!
+    const verdict = (await date([item()], { archiveRetryRounds: 0 })).get("a")!
     assert.equal(verdict.decision, "paid by default", "the untagged copy of 2026-09-01 is there when asked again")
     assert.match(verdict.evidence, /but the Wayback Machine's index listed copies of the page when asked again/)
+    cut = 1
+    const settled = (await date([item()])).get("a")!
+    assert.equal(settled.decision, "paid by default", "the next round reads the untagged copy of 2026-09-01 itself")
+    assert.match(settled.evidence, /but the page was archived without a public name tag on 2026-09-01T00:00:00Z, before the submission$/)
+    assert.ok(!datedUnchecked(settled), "decided: the archive answered")
     copies[ADDRESS] = copies[ADDRESS].slice(1)
     assert.equal((await date([item()])).get("a")!.decision, "excluded", "none before the submission, twice")
     const answer2 = route
@@ -464,9 +472,9 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     }
   })
 
-  it("pays by default when the archive does not answer, retrying, and stops asking it after two entries in a row", async () => {
+  it("pays by default when the archive does not answer, retrying, and stops asking it after two entries in a row (within a round)", async () => {
     archiveDown = true
-    const verdicts = await date(["1", "2", "3", "4"].map((key) => item({ key })))
+    const verdicts = await date(["1", "2", "3", "4"].map((key) => item({ key })), { archiveRetryRounds: 0 })
     for (const key of ["1", "2", "3", "4"]) {
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine did not answer \(HTTP 503\)/)
@@ -487,7 +495,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.ok(slept.includes(7) && !slept.includes(30), "its Retry-After, not the default back-off")
   })
 
-  it("stops downloading archived pages at once when the archive refuses them (its bot block), still asking its index", async () => {
+  it("stops downloading archived pages at once when the archive refuses them (its bot block), still asking its index (within a round)", async () => {
     const other = "0x29cc30f9d113b356ce408667aa6433589cecbdca"
     copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
     const answer = route
@@ -496,11 +504,14 @@ describe("tag dating: whether a tag seen today was already there at the submissi
         ? { status: 429, body: "Your request is being blocked because our system has flagged it as suspected abusive bot traffic" }
         : answer(url, method)
     logos["https://basescan.org/token/images/Elsa_64.png"] = "2026-01-28T07:40:53Z"
-    const verdicts = await date([
-      item({ key: "1" }),
-      item({ key: "2" }),
-      item({ key: "never archived", host: "basescan.org", chainId: "8453", address: other, logo: "https://basescan.org/token/images/Elsa_64.png" }),
-    ])
+    const verdicts = await date(
+      [
+        item({ key: "1" }),
+        item({ key: "2" }),
+        item({ key: "never archived", host: "basescan.org", chainId: "8453", address: other, logo: "https://basescan.org/token/images/Elsa_64.png" }),
+      ],
+      { archiveRetryRounds: 0 }
+    )
     for (const key of ["1", "2"]) {
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\)/)
@@ -531,6 +542,71 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       assert.match(verdicts.get(key)!.evidence, /time budget for the run is spent/)
     }
     assert.equal(asked("web.archive.org"), 0)
+    assert.ok(!slept.includes(240), "no round past its time")
+  })
+
+  // its bot block: a 429 without Retry-After
+  const refusal = { status: 429, body: "Your request is being blocked because our system has flagged it as suspected abusive bot traffic" }
+
+  it("asks the archive again, after a pause, for the entries its refusal left undated, and decides them (2026-12-01)", async () => {
+    const second = "0x29cc30f9d113b356ce408667aa6433589cecbdca"
+    const third = "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"
+    for (const address of [ADDRESS, second, third]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    let refusals = 1 // its first archived page, then it answers again
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") && refusals-- > 0 ? refusal : answer(url, method))
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: second }), item({ key: "3", address: third })])
+    for (const key of ["1", "2", "3"]) {
+      assert.equal(verdicts.get(key)!.decision, "excluded", `entry ${key}`)
+      assert.match(verdicts.get(key)!.evidence, /^archived with the public name tag "Treat: TREAT Token" on 2025-01-16T09:17:35Z, before the submission/)
+      assert.ok(!datedUnchecked(verdicts.get(key)!))
+    }
+    assert.deepEqual(slept.filter((s) => s === 240), [240], "one pause, then one more round")
+  })
+
+  it("asks again only for the entries the archive left undated, not those it decided before refusing", async () => {
+    const second = "0x29cc30f9d113b356ce408667aa6433589cecbdca"
+    copies[ADDRESS] = [["2026-10-05T10:00:00Z", false]]
+    copies[second] = [["2025-01-16T09:17:35Z", true]]
+    let pages = 0
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") && ++pages === 2 ? refusal : answer(url, method))
+    const verdicts = await date([item({ key: "kept" }), item({ key: "refused", address: second })])
+    assert.equal(verdicts.get("kept")!.decision, "kept")
+    assert.equal(verdicts.get("refused")!.decision, "excluded")
+    const indexAsked = (address: string) => requests.filter((r) => r.url.includes("/cdx/") && r.url.toLowerCase().includes(address)).length
+    assert.equal(indexAsked(ADDRESS), 1, "the entry it decided is not asked about again")
+    assert.equal(indexAsked(second), 2)
+  })
+
+  it("pays by default, unchecked, when the archive refuses through every round", async () => {
+    copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /the Wayback Machine refuses this machine's requests/)
+    assert.ok(datedUnchecked(verdict), "a later run may decide it")
+    assert.equal(slept.filter((s) => s === 240).length, 5, "five more rounds, each after a pause")
+    assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 6, "its page asked once a round")
+  })
+
+  it("waits for no round that would outlast the archive's time for the run", async () => {
+    copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
+    const verdict = (await date([item()], { archiveBudgetMs: 60000 })).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.ok(!slept.includes(240), "a 4-minute pause would outlast its minute")
+  })
+
+  it("asks nothing again when only the registries left an entry undated (their lookup keeps its failure for the run)", async () => {
+    copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
+    earlier = () => "the program's registries could not be checked for an earlier entry of this address (ETIMEDOUT)"
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.ok(datedUnchecked(verdict), "a later run may decide it")
+    assert.ok(!slept.includes(240), "no pause: it would not bring the registries back")
   })
 
   it("stops asking an explorer for logos after three failures in a row", async () => {

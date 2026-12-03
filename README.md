@@ -496,9 +496,18 @@ source did not answer. The run's summary gives the counts.
   the tag, sometimes years before the commit). When the index answers that a
   page was never archived, or has no copy before the submission, that is
   checked against the page's earliest copy, asked for in another form, before
-  eth-labels excludes it: an answer cut short reads the same as none. An
-  archive that does not answer, refuses, or runs out of time leaves the entry
-  paid by default, saying so.
+  eth-labels excludes it: an answer cut short reads the same as none.
+- **An archive that refuses is asked again.** The Wayback Machine at times
+  refuses a machine's requests for a few minutes (HTTP 429, "suspected abusive
+  bot traffic"), and the run then stops asking it. Once every entry has had
+  its turn, the entries it left undated (it refused, did not answer, or
+  answered its index inconsistently) are dated again after a 4-minute pause,
+  up to 5 more rounds, within the archive's 60 minutes for the run, pauses
+  included. On 2026-12-01 a refusal left 30 November entries undated (3 of
+  them tagged before their submission were paid); dated again on 2026-12-03,
+  all 30 were decided after three pauses. An archive that still does not
+  answer, refuses, or runs out of time leaves the entry paid by default,
+  saying so, and the run counts it.
 - A logo written before the submission excludes nothing: it dates the
   token's explorer profile, not its name tag, and profiles without a tag
   exist (COMP, TROLL and BabyPepe on etherscan.io show a logo and no tag), so

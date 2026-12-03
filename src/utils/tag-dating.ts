@@ -41,9 +41,11 @@ import { EXPLORER_BROWSER_HEADERS, isEtherscanBuilt, parseArchivedAddressPage } 
 // since; a tag read today is not Kleros's). A tag an explorer took from Kleros
 // never counts (explorer-tags.ts reads its note on today's page and on archived
 // ones; this covers the pages that cannot be read and layouts without it). An archive
-// that does not answer, refuses, or runs out of time leaves the entry paid by
-// default, saying so. Every verdict says what it rests on. Nothing is left to
-// check by hand.
+// that does not answer or refuses is asked again, after a pause, for the entries
+// it left undated, a few rounds within its time for the run; one that still does
+// not answer, refuses, or runs out of time leaves the entry paid by default,
+// saying so. Every verdict says what it rests on. Nothing is left to check by
+// hand.
 
 export type DatingDecision = "excluded" | "kept" | "paid by default"
 
@@ -77,7 +79,8 @@ export interface DatingOptions {
   // is none. Anything else it says (it could not be checked) is a reason not
   // to exclude.
   earlierKlerosEntry: (item: DatingItem, before: number) => Promise<string | null>
-  archiveBudgetMs?: number // the archive's time for the whole run (default 30 min)
+  archiveBudgetMs?: number // the archive's time for the whole run, its pauses included (default 60 min)
+  archiveRetryRounds?: number // rounds that ask it again for the entries it left undated (default 5)
 }
 
 const WAYBACK = "https://web.archive.org"
@@ -98,8 +101,17 @@ const ARCHIVE_BACKOFF_SECONDS = [30, 90] // after a first and a second failure (
 const ARCHIVE_MAX_WAIT_SECONDS = 120
 const ARCHIVE_TIMEOUT_MS = 45000
 const ARCHIVE_GIVE_UP_AFTER = 2
-const ARCHIVE_BUDGET_MS = 30 * 60000 // October 2026 had ~70 entries to date, ~5-10 s each
+// October 2026 had ~70 entries to date, November ~120, ~5-15 s each; the rounds
+// below and their pauses come out of the same time
+const ARCHIVE_BUDGET_MS = 60 * 60000
 const BUDGET_SPENT = "the Wayback Machine's time budget for the run is spent; not asked again in this run"
+// Its refusals pass within minutes at times: on 2026-12-01 it refused this
+// machine's run, leaving 30 entries undated, and on 2026-12-03 the same 30 were
+// all dated after three pauses of 4 minutes. So once all items had their turn,
+// those it left undated (it refused, did not answer, or answered its index
+// inconsistently) are asked again after a pause, while its time lasts.
+const ARCHIVE_RETRY_ROUNDS = 5
+const ARCHIVE_RETRY_PAUSE_SECONDS = 240
 // The latest copies of a page asked for at once: all of them for nearly any
 // entry, so one request finds the copies on both sides of the submission.
 const INDEX_ROWS = 50
@@ -346,6 +358,8 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   const logosDown = new Map<string, string>() // per explorer
   const logoFailures = new Map<string, number>()
   let ethLabels: EthLabels | string | undefined // read on first need
+  // the items whose verdict the archive left undated: asked again in the next round
+  const archiveLeft = new Set<string>()
 
   const askArchive = async (item: DatingItem, sub: number): Promise<ArchiveFindings> => {
     const unanswered = (failure: string): ArchiveFindings => ({
@@ -459,16 +473,21 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   // page's earliest copy, since an answer cut short reads the same as none.
   // Why that contradicts the empty answer, or null.
   const confirmEmptyAnswer = async (item: DatingItem, sub: number, empty: "all" | "before"): Promise<string | null> => {
-    const failed = (why: string): string => `the Wayback Machine could not be asked again for the page's copies (${why})`
+    // every answer but a confirmation leaves the item to the next round
+    const left = (why: string): string => {
+      archiveLeft.add(item.key)
+      return why
+    }
+    const failed = (why: string): string => left(`the Wayback Machine could not be asked again for the page's copies (${why})`)
     if (indexDown) return failed(indexDown)
     try {
       await sleep(ARCHIVE_PACE_SECONDS)
       const earliest = await archivedCopies(item.host, item.address, "limit=1", archiveDeadline as number)
       // "before" follows an answer that listed copies after the submission:
       // no earliest copy at all contradicts it too
-      if (empty === "before" && earliest.length === 0) return "the Wayback Machine's index listed no copy of the page when asked again"
+      if (empty === "before" && earliest.length === 0) return left("the Wayback Machine's index listed no copy of the page when asked again")
       const contradicts = empty === "all" ? earliest.length > 0 : earliest.some((c) => c.at < sub)
-      return contradicts ? "the Wayback Machine's index listed copies of the page when asked again" : null
+      return contradicts ? left("the Wayback Machine's index listed copies of the page when asked again") : null
     } catch (err) {
       if (!(err instanceof ArchiveUnreachable)) throw err
       if (err instanceof ArchiveRefuses || budgetSpent()) {
@@ -490,6 +509,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     const notes: string[] = []
     let unconfirmedEvidence = false // of a tag before the submission
     const archive = isEtherscanBuilt(item.host) ? await askArchive(item, sub) : null
+    if (archive && (!archive.answered || archive.failure)) archiveLeft.add(item.key)
 
     // Why evidence of the tag before the submission cannot exclude against
     // the archive, or null: the archive must have answered, its earliest copy
@@ -604,5 +624,38 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   }
 
   for (const item of toDate) out.set(item.key, await dateOne(item))
+
+  // The items the archive left undated, asked again after a pause, while its
+  // time for the run lasts (pauses included), each round with the archive
+  // asked afresh: a refusal stopped it for the rest of the round only.
+  const rounds = options.archiveRetryRounds ?? ARCHIVE_RETRY_ROUNDS
+  for (let round = 1; round <= rounds; round++) {
+    const again = toDate.filter((item) => archiveLeft.has(item.key))
+    if (again.length === 0) break
+    const deadline = archiveDeadline
+    if (deadline === undefined || Date.now() + ARCHIVE_RETRY_PAUSE_SECONDS * 1000 >= deadline) {
+      console.warn(
+        `[explorer-dating] the Wayback Machine left ${again.length} entr${again.length === 1 ? "y" : "ies"} undated, ` +
+          "and its time for the run leaves no room for another round"
+      )
+      break
+    }
+    console.warn(
+      `[explorer-dating] the Wayback Machine left ${again.length} entr${again.length === 1 ? "y" : "ies"} undated: ` +
+        `asking again in ${ARCHIVE_RETRY_PAUSE_SECONDS} s (round ${round + 1} of ${rounds + 1})`
+    )
+    await sleep(ARCHIVE_RETRY_PAUSE_SECONDS)
+    indexDown = ""
+    indexFailures = 0
+    pagesDown = ""
+    pageFailures = 0
+    if (typeof ethLabels === "string") ethLabels = undefined // read again too, if it failed
+    for (const item of again) {
+      archiveLeft.delete(item.key)
+      out.set(item.key, await dateOne(item))
+    }
+    const left = again.filter((item) => archiveLeft.has(item.key)).length
+    console.log(`[explorer-dating] round ${round + 1}: ${again.length - left} of ${again.length} dated`)
+  }
   return out
 }
