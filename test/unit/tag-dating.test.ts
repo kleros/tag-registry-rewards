@@ -221,17 +221,27 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(verdict.evidence, /its token logo was written 2025-05-01T00:00:00Z, before the submission \(which dates its profile, not its tag\)/)
   })
 
-  it("takes a copy the archive answers with anything but the page or a 404 for the archive failing", async () => {
+  it("takes a copy the archive answers with anything but the page, a 404 or a refusal of that copy for the archive failing", async () => {
     copies[ADDRESS] = [["2026-09-01T00:00:00Z", false]]
     const answer = route
-    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 403, body: "Forbidden" } : answer(url, method))
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 408, body: "Request Timeout" } : answer(url, method))
     listed()
-    const verdict = (await date([item()])).get("a")!
+    const verdict = (await date([item()], { archiveRetryRounds: 0 })).get("a")!
     assert.equal(verdict.decision, "paid by default", "the unread copy might have contradicted eth-labels")
-    assert.match(verdict.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
+    assert.match(verdict.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 408 for a copy\)/)
     assert.match(verdict.evidence, /eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's copies of the page could not be read to confirm it/)
-    assert.ok(!slept.includes(240), "no round for an answer it gives the same way every time")
-    assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 1, "its copy asked once")
+  })
+
+  it("passes over a copy the archive forbids for the next, as one it no longer has, and excludes nothing on it", async () => {
+    copies[ADDRESS] = [["2026-08-01T00:00:00Z", true], ["2026-09-01T00:00:00Z", false]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.includes("/web/20260901") ? { status: 403, body: "Forbidden" } : answer(url, method))
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default", "the newer copy, unread, might show the tag gone")
+    assert.match(verdict.evidence, /but the page's archived copy of 2026-09-01T00:00:00Z, after that, could not be read/)
+    assert.ok(!datedUnchecked(verdict), "decided: the archive answered")
+    assert.ok(!slept.includes(240), "no round: nothing to wait for")
+    assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 2, "the forbidden copy, then the one before it")
   })
 
   it("never excludes on a token logo written before the submission: it dates the token's profile, which can come before its tag", async () => {
@@ -589,11 +599,40 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     const verdicts = await date(six.map((address, i) => item({ key: String(i + 1), address })))
     for (const key of ["1", "2", "3", "4", "5", "6"]) {
       assert.equal(verdicts.get(key)!.decision, "paid by default")
-      assert.match(verdicts.get(key)!.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
+      assert.match(verdicts.get(key)!.evidence, /no readable archived copy before the submission/)
+      assert.ok(!datedUnchecked(verdicts.get(key)!))
     }
     const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.endsWith(address)).length
     assert.deepEqual(six.map(pagesOf), [1, 1, 1, 1, 1, 1])
     assert.ok(!slept.includes(240))
+  })
+
+  it("asks first, in the next round, the entries skipped behind copies that never answer", async () => {
+    const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
+    for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const silent = [ADDRESS, b] // their copies never answer
+    const answer = route
+    route = (url, method) =>
+      new URL(url).pathname.startsWith("/web/") && silent.some((a) => url.toLowerCase().endsWith(a)) ? { status: 503, body: "busy" } : answer(url, method)
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
+    assert.equal(verdicts.get("3")!.decision, "excluded", "first in round 2, ahead of the two that keep failing")
+    const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.toLowerCase().endsWith(address)).length
+    assert.equal(pagesOf(c), 1)
+  })
+
+  it("dates again for eth-labels the entries the archive answered in full, without its time", async () => {
+    listed()
+    const listing = ethLabels
+    ethLabels = null // GitHub refuses the first time
+    const answer = route
+    route = (url, method) => {
+      const reply = answer(url, method)
+      if (new URL(url).host === "api.github.com") ethLabels = listing
+      return reply
+    }
+    // 6 minutes: no room for a round that asks the archive (a pause and 5 minutes)
+    const verdict = (await date([item()], { archiveBudgetMs: 6 * 60000 })).get("a")!
+    assert.equal(verdict.decision, "excluded")
   })
 
   it("asks first, in the next round, the entries a failing index kept from being asked", async () => {
