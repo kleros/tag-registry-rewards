@@ -232,38 +232,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(verdict.evidence, /eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's copies of the page could not be read to confirm it/)
   })
 
-  it("reads past a copy the archive forbids, and excludes nothing on what it could not read", async () => {
-    copies[ADDRESS] = [["2026-08-01T00:00:00Z", true], ["2026-09-01T00:00:00Z", false]]
-    const answer = route
-    route = (url, method) => (new URL(url).pathname.includes("/web/20260901") ? { status: 403, body: "Forbidden" } : answer(url, method))
-    const verdict = (await date([item()])).get("a")!
-    assert.equal(verdict.decision, "paid by default", "the newer copy, unread, might show the tag gone")
-    assert.match(verdict.evidence, /but the page's archived copy of 2026-09-01T00:00:00Z, after that, could not be read/)
-    assert.ok(!datedUnchecked(verdict), "decided: the archive answered")
-    assert.ok(!slept.includes(240))
-  })
-
-  it("takes a page whose copies the archive all forbids for it failing, for that entry alone: unchecked, not stopping the others", async () => {
-    const many = Array.from({ length: 6 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
-    for (const address of many) copies[address] = [["2025-01-16T09:17:35Z", true]]
-    const good = many[5]
-    const answer = route
-    route = (url, method) =>
-      new URL(url).pathname.startsWith("/web/") && !url.endsWith(good) ? { status: 403, body: "Forbidden" } : answer(url, method)
-    const verdicts = await date(
-      many.map((address, i) => item({ key: String(i), address })),
-      { archiveRetryRounds: 0 }
-    )
-    assert.equal(verdicts.get("5")!.decision, "excluded", "asked in the first pass, behind five forbidden pages")
-    for (const key of ["0", "1", "2", "3", "4"]) {
-      assert.equal(verdicts.get(key)!.decision, "paid by default")
-      assert.match(verdicts.get(key)!.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
-      assert.ok(datedUnchecked(verdicts.get(key)!), "counted, as a block of this machine would be")
-    }
-    assert.deepEqual(many.map(pagesOf), [1, 1, 1, 1, 1, 1])
-  })
-
-  it("keeps a verdict whose index answered over a later round's where it did not", async () => {
+  it("keeps an entry's first verdict while the rounds leave it undated (one naming its copies over a later index refusal)", async () => {
     copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
     let indexes = 0
     let pages = 0
@@ -717,7 +686,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       verdicts.get("3")!.evidence,
       new RegExp(
         `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
-          `2 of which got no answer for it \\(not asked, or out of time\\); ` +
+          `2 of which did not ask it, the archive being down for the round or out of time; ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`
       ),
       "round 1's verdict, naming its copy, not round 2's index refusal"
@@ -726,10 +695,10 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       verdicts.get("2")!.evidence,
       new RegExp(
         `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
-          `2 of which got no answer for it \\(not asked, or out of time\\); ` +
+          `1 of which did not ask it, the archive being down for the round or out of time; ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${B}$`
       ),
-      "round 2 refused its index: the first pass's verdict, whose index answered, stays"
+      "round 2 asked it and its index refused: the first pass's verdict, naming its copy, stays"
     )
   })
 

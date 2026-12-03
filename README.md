@@ -573,23 +573,17 @@ more rounds. Each round asks the archive afresh and eth-labels again
 if it failed, the entries asked least recently first (so entries failing
 every time cannot keep another from its turn); an entry the archive had
 answered in full, left undated by eth-labels alone, reuses those answers. A
-round that did not ask an entry, or only ran out of time on it, leaves its
-verdict. A round starts only with its pause and 15 s an entry (5 minutes at
-least; a minute for a round for eth-labels alone) left of the archive's 60
-minutes for the run, pauses included. The entries still
-undecided are paid by default, their evidence saying how many rounds they had
-(or that no round fitted in the archive's time). An entry only the
+round replaces an entry's verdict only when it dates it: an entry still
+undated keeps its first verdict, which says how many rounds followed (or that
+none fitted in the archive's time). A round starts only with its pause and
+15 s an entry (5 minutes at least; a minute for a round for eth-labels alone)
+left of the archive's 60 minutes for the run, pauses included. The entries
+still undecided are paid by default. An entry only the
 registries left undated is not dated again: their lookup keeps its failure
 for the run. A failure that comes back every time costs the pauses (4 minutes
 each, or as long as the archive asked when refusing, within its time) and
-changes nothing; an index that contradicts itself gets one more round, not
-five. A copy the archive no longer has (HTTP 404, 410) is passed over for
-the next one. One it forbids this machine (HTTP 401, 403, 451) is passed over
-too, but with no copy of the page read, the archive failed for that entry:
-it is dated again in rounds, and does not count toward giving up on the
-other entries' pages. An unread newer copy still keeps an entry from being
-excluded. A later round never replaces a verdict with one where the
-archive's index answered less.
+changes nothing; an index that contradicts itself is asked one more round,
+not five.
 
 Token logos are asked one `HEAD` each (again in a later round only if it
 failed), and an explorer whose logos fail 3 times in a row is not asked
