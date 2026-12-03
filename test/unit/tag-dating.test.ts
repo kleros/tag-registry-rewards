@@ -584,7 +584,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.equal(verdict.decision, "paid by default")
     assert.match(verdict.evidence, /the Wayback Machine refuses this machine's requests/)
     assert.ok(datedUnchecked(verdict), "a later run may decide it")
-    assert.match(verdict.evidence, /; still undated after 6 rounds, 4 minutes apart; archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//)
+    assert.match(verdict.evidence, /; still undated after 6 rounds, 4 minutes or more apart; archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//)
     assert.equal(slept.filter((s) => s === 240).length, 5, "five more rounds, each after a pause")
     assert.equal(pagesOf(ADDRESS), 6, "its page asked once a round")
   })
@@ -601,6 +601,24 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     for (const address of many) copies[address] = [["2025-01-16T09:17:35Z", true]]
     await date(many.map((address, i) => item({ key: String(i), address })), { archiveBudgetMs: 10 * 60000 })
     assert.ok(!slept.includes(240), "nor 4 minutes and 30 entries at 15 s in 10")
+  })
+
+  it("waits as long as the archive asked, refusing, before another round, or stops when that does not fit", async () => {
+    for (const address of [ADDRESS, B]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    let refusals = 1
+    const answer = route
+    route = (url, method) =>
+      new URL(url).pathname.startsWith("/web/") && refusals-- > 0 ? { ...refusal, headers: { "retry-after": "600" } } : answer(url, method)
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: B })])
+    for (const key of ["1", "2"]) assert.equal(verdicts.get(key)!.decision, "excluded")
+    assert.ok(slept.some((s) => s >= 599 && s <= 600) && !slept.includes(240), "its 10 minutes, not 4")
+
+    slept = []
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { ...refusal, headers: { "retry-after": "3600" } } : answer(url, method))
+    const verdict = (await date([item({ address: B })])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /; not dated again: the Wayback Machine's time for the run left no room for another round/)
+    assert.ok(!slept.some((s) => s >= 240), "an hour asked: no round fits")
   })
 
   it("dates nothing again that only the registries left undated (their lookup keeps its failure for the run)", async () => {
@@ -639,12 +657,13 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(
       verdicts.get("3")!.evidence,
       new RegExp(
-        `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes apart; ` +
+        `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
+          `2 of them not asking it, the Wayback Machine being down for them; ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`
       ),
       "round 1's verdict, naming its copy, not round 2's index refusal"
     )
-    assert.match(verdicts.get("2")!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes apart; archived copies: /)
+    assert.match(verdicts.get("2")!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes or more apart, 1 of them not asking it, the Wayback Machine being down for them; archived copies: /)
   })
 
   it("reads eth-labels again in the next round for the entries it could not be read for", async () => {

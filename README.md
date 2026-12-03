@@ -552,7 +552,8 @@ source did not answer. The run's summary gives the counts.
 end, since the rule is then not applied at all. `prefetch` never runs it.
 Each Etherscan-built explorer is read at one page per 2 s, all of them side by
 side, and Blockscout 50 addresses per request: half a month's entries took
-under 2 minutes. The dating downloads eth-labels' file (~12 MB) once, reads a
+under 2 minutes. The dating downloads eth-labels' file (~12 MB) once (again in
+a later round if it could not be read), reads a
 tagged token's logo date with one `HEAD` request where no copy or listing
 decided it, and asks the Wayback Machine one request at a time: one index
 query per entry (its latest 50 copies; for a page with more copies than that
@@ -566,14 +567,16 @@ row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks).
 
 Once every entry has had its turn, the entries the archive or eth-labels left
 undated (it refused, did not answer, answered inconsistently or ran out of
-time; eth-labels could not be read) are dated again after a 4-minute pause,
-up to 5 more rounds. Each round asks the archive afresh and eth-labels again
+time; eth-labels could not be read) are dated again after a 4-minute pause
+(longer if the archive asked, refusing, to be left alone longer), up to 5
+more rounds. Each round asks the archive afresh and eth-labels again
 if it failed, the entries asked least recently first (so entries failing
 every time cannot keep another from its turn); an entry the archive had
 answered in full, left undated by eth-labels alone, reuses those answers. A
 round that did not ask an entry, or only ran out of time on it, leaves its
-verdict. A round starts only with 15 s an entry (5 minutes at least) left of
-the archive's 60 minutes for the run, pauses included. The entries still
+verdict. A round starts only with its pause and 15 s an entry (5 minutes at
+least; a minute for a round for eth-labels alone) left of the archive's 60
+minutes for the run, pauses included. The entries still
 undecided are paid by default, their evidence saying how many rounds they had
 (or that no round fitted in the archive's time). An entry only the
 registries left undated is not dated again: their lookup keeps its failure
