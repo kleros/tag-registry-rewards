@@ -112,8 +112,8 @@ const BUDGET_SPENT = "the Wayback Machine's time budget for the run is spent; no
 // answered inconsistently or ran out of time; eth-labels could not be read)
 // are dated again after a pause, up to ARCHIVE_RETRY_ROUNDS more times, while
 // the archive's time lasts. A failure that comes back every time costs the
-// pauses (up to 20 minutes) and changes nothing: the entry is paid by default
-// as before. The registries' lookup keeps its failure for the run, so an entry
+// pauses (4 minutes each, or as long as the archive asked when refusing, within
+// its time) and changes nothing: the entry is paid by default as before. The registries' lookup keeps its failure for the run, so an entry
 // they alone left undated is not dated again.
 const ARCHIVE_RETRY_ROUNDS = 5
 const ARCHIVE_RETRY_PAUSE_SECONDS = 240
@@ -126,6 +126,10 @@ const TIMED_OUT = /time budget for the run is spent/
 // entry, so one request finds the copies on both sides of the submission.
 const INDEX_ROWS = 50
 const COPIES_TRIED = 3 // per side of the submission: one may be a challenge or another page
+// a copy the archive forbids or no longer serves: passed over for the next, as
+// one it no longer has (404), not the archive failing (an unread newer copy
+// still keeps an entry from being excluded)
+const COPY_GONE = [401, 403, 404, 410, 451]
 const LOGO_PACE_SECONDS = 2
 const LOGO_TIMEOUT_MS = 30000
 const LOGO_GIVE_UP_AFTER = 3 // failed logos in a row, per explorer
@@ -236,7 +240,7 @@ const firstReadable = async (copies: Copy[], address: string, deadline: number):
   for (const copy of copies.slice(0, COPIES_TRIED)) {
     await sleep(COPY_PACE_SECONDS)
     const { status, text, url } = await archiveGet(`${WAYBACK}/web/${copy.timestamp}id_/${copy.original}`, deadline)
-    if (status === 404) continue
+    if (COPY_GONE.includes(status)) continue
     if (status !== 200) throw new ArchiveUnreachable(`the Wayback Machine answered HTTP ${status} for a copy`)
     if (!url.includes(`/web/${copy.timestamp}id_/`)) continue
     const page = parseArchivedAddressPage(text, address)
@@ -678,8 +682,8 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   const lastAsked = new Map<string, number>() // the last round that asked an item (1: the first pass)
   for (const item of toDate) if (!skipped.has(item.key)) lastAsked.set(item.key, 1)
   const roundsIn = new Map<string, number>() // the rounds an item had, the first pass included
-  const skippedIn = new Map<string, number>() // of those, the rounds that did not ask it
-  for (const key of Array.from(skipped)) skippedIn.set(key, 1)
+  const missedIn = new Map<string, number>() // of those, the rounds that got no answer for it (skipped, or out of time)
+  for (const key of Array.from(skipped)) missedIn.set(key, 1)
   let noRoom = false
   for (let round = 1; round <= rounds; round++) {
     const again = toDate
@@ -714,15 +718,21 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (reusing(item)) reuse.add(item.key) // the archive answered in full: only eth-labels left it undated
       const verdict = await dateOne(item)
       reuse.delete(item.key)
+      const missed = (): void => {
+        missedIn.set(item.key, (missedIn.get(item.key) || 0) + 1)
+      }
       if (skipped.has(item.key)) {
-        skippedIn.set(item.key, (skippedIn.get(item.key) || 0) + 1)
+        missed()
         continue
       }
       lastAsked.set(item.key, round + 1)
       // the archive's time ran out on it (whatever the failure says): the earlier verdict says more
-      if (retried(verdict) && (TIMED_OUT.test(verdict.evidence) || budgetSpent())) continue
+      if (retried(verdict) && (TIMED_OUT.test(verdict.evidence) || budgetSpent())) {
+        missed()
+        continue
+      }
       out.set(item.key, verdict)
-      if (!retried(verdict)) decided++
+      if (!datedUnchecked(verdict)) decided++
     }
     console.log(`[explorer-dating] round ${round + 1}: ${decided} of ${again.length} no longer undated`)
   }
@@ -732,11 +742,11 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       const verdict = out.get(item.key) as DatingVerdict
       if (!retried(verdict)) continue
       const n = roundsIn.get(item.key) || 1
-      const k = skippedIn.get(item.key) || 0
+      const k = missedIn.get(item.key) || 0
       const note =
         n > 1
           ? `; still undated after ${n} rounds, ${ARCHIVE_RETRY_PAUSE_SECONDS / 60} minutes or more apart` +
-            (k > 0 ? `, ${k} of them not asking it, the Wayback Machine being down for them` : "")
+            (k > 0 ? `, ${k} of which got no answer for it (not asked, or out of time)` : "")
           : noRoom
           ? "; not dated again: the Wayback Machine's time for the run left no room for another round"
           : ""

@@ -221,15 +221,39 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(verdict.evidence, /its token logo was written 2025-05-01T00:00:00Z, before the submission \(which dates its profile, not its tag\)/)
   })
 
-  it("takes a copy the archive answers with anything but the page or a 404 for the archive failing", async () => {
+  it("takes a copy the archive answers with anything but the page, or one it forbids or lost, for the archive failing", async () => {
     copies[ADDRESS] = [["2026-09-01T00:00:00Z", false]]
     const answer = route
-    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 403, body: "Forbidden" } : answer(url, method))
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 408, body: "Request Timeout" } : answer(url, method))
     listed()
-    const verdict = (await date([item()])).get("a")!
+    const verdict = (await date([item()], { archiveRetryRounds: 0 })).get("a")!
     assert.equal(verdict.decision, "paid by default", "the unread copy might have contradicted eth-labels")
-    assert.match(verdict.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
+    assert.match(verdict.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 408 for a copy\)/)
     assert.match(verdict.evidence, /eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's copies of the page could not be read to confirm it/)
+  })
+
+  it("passes over a copy the archive forbids for the next, as one it no longer has, and excludes nothing on it", async () => {
+    copies[ADDRESS] = [["2026-08-01T00:00:00Z", true], ["2026-09-01T00:00:00Z", false]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.includes("/web/20260901") ? { status: 403, body: "Forbidden" } : answer(url, method))
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default", "the newer copy, unread, might show the tag gone")
+    assert.match(verdict.evidence, /but the page's archived copy of 2026-09-01T00:00:00Z, after that, could not be read/)
+    assert.ok(!datedUnchecked(verdict), "decided: the archive answered")
+    assert.ok(!slept.includes(240))
+  })
+
+  it("asks every entry when the archive forbids each one's copies, none of them taking the pages down", async () => {
+    const many = Array.from({ length: 6 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
+    for (const address of many) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const good = many[5]
+    const answer = route
+    route = (url, method) =>
+      new URL(url).pathname.startsWith("/web/") && !url.endsWith(good) ? { status: 403, body: "Forbidden" } : answer(url, method)
+    const verdicts = await date(many.map((address, i) => item({ key: String(i), address })))
+    assert.equal(verdicts.get("5")!.decision, "excluded", "asked in the first pass, behind five forbidden copies")
+    for (const key of ["0", "1", "2", "3", "4"]) assert.match(verdicts.get(key)!.evidence, /no readable archived copy before the submission/)
+    assert.ok(!slept.includes(240))
   })
 
   it("never excludes on a token logo written before the submission: it dates the token's profile, which can come before its tag", async () => {
@@ -658,12 +682,12 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       verdicts.get("3")!.evidence,
       new RegExp(
         `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
-          `2 of them not asking it, the Wayback Machine being down for them; ` +
+          `2 of which got no answer for it \\(not asked, or out of time\\); ` +
           `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`
       ),
       "round 1's verdict, naming its copy, not round 2's index refusal"
     )
-    assert.match(verdicts.get("2")!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes or more apart, 1 of them not asking it, the Wayback Machine being down for them; archived copies: /)
+    assert.match(verdicts.get("2")!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes or more apart, 1 of which got no answer for it \(not asked, or out of time\); archived copies: /)
   })
 
   it("reads eth-labels again in the next round for the entries it could not be read for", async () => {

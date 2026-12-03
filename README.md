@@ -580,15 +580,21 @@ minutes for the run, pauses included. The entries still
 undecided are paid by default, their evidence saying how many rounds they had
 (or that no round fitted in the archive's time). An entry only the
 registries left undated is not dated again: their lookup keeps its failure
-for the run. A failure that comes back every time costs the pauses, up to 20
-minutes, and changes nothing.
+for the run. A failure that comes back every time costs the pauses (4 minutes
+each, or as long as the archive asked when refusing, within its time) and
+changes nothing. A copy the archive forbids or no longer serves (HTTP 401,
+403, 404, 410 or 451) is passed over for the next one, not taken for the
+archive failing; an unread newer copy still keeps an entry from being
+excluded.
 
 Token logos are asked one `HEAD` each (again in a later round only if it
 failed), and an explorer whose logos fail 3 times in a row is not asked
 again in the run. Expect about 10 minutes for a month like October 2026 (~70
 tagged or unreadable entries) when the archive answers promptly, about 25
 minutes when it refuses for a few minutes, and up to an hour, its time for
-the run, when it answers but slowly (up to 30 minutes before rounds existed); on
+the run, when it answers but slowly or asks to be left alone (up to 30
+minutes before rounds existed), plus eth-labels' and the logos' requests,
+which come on top; on
 2026-11-12 an earlier version needed 17 minutes for 8 entries while the
 archive slowed this machine down, and the archive then refused it for over a
 day after a day of research traffic from it (its notice asks to email
