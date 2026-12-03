@@ -581,22 +581,71 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.equal(indexAsked(second), 2)
   })
 
-  it("asks again for the entries a failure it gives every time left unasked, but not for the failing ones", async () => {
+  it("waits for no round when failures the archive gives every time took it down, as before rounds (an archive-wide 403)", async () => {
     const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
     for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
-    const forbidden = [ADDRESS, b] // two in a row: its pages not asked again in the round
     const answer = route
-    route = (url, method) =>
-      new URL(url).pathname.startsWith("/web/") && forbidden.some((a) => url.toLowerCase().endsWith(a)) ? { status: 403, body: "Forbidden" } : answer(url, method)
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 403, body: "Forbidden" } : answer(url, method))
     const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
-    for (const key of ["1", "2"]) {
-      assert.equal(verdicts.get(key)!.decision, "paid by default")
-      assert.match(verdicts.get(key)!.evidence, /the Wayback Machine answered HTTP 403 for a copy/)
+    for (const key of ["1", "2", "3"]) assert.equal(verdicts.get(key)!.decision, "paid by default")
+    assert.match(verdicts.get("3")!.evidence, /HTTP 403 for a copy; its pages not asked again in this round/)
+    assert.ok(!slept.includes(240), "nothing a pause would change")
+  })
+
+  it("asks again for the entries a refusal kept from being asked, after another entry's failure", async () => {
+    const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
+    for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    let refused = false
+    const answer = route
+    route = (url, method) => {
+      const page = new URL(url).pathname.startsWith("/web/")
+      if (page && url.toLowerCase().endsWith(ADDRESS)) return { status: 403, body: "Forbidden" } // every time
+      if (page && url.toLowerCase().endsWith(b) && !refused) {
+        refused = true
+        return refusal
+      }
+      return answer(url, method)
     }
-    assert.equal(verdicts.get("3")!.decision, "excluded", "asked in the next round, without the two before it")
-    assert.deepEqual(slept.filter((s) => s === 240), [240], "one round, for the entry left unasked")
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
+    assert.equal(verdicts.get("1")!.decision, "paid by default")
+    assert.equal(verdicts.get("2")!.decision, "excluded", "refused, then asked again")
+    assert.equal(verdicts.get("3")!.decision, "excluded", "not asked after the refusal, then asked again")
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
     const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.toLowerCase().endsWith(address)).length
-    assert.deepEqual([pagesOf(ADDRESS), pagesOf(b), pagesOf(c)], [1, 1, 1])
+    assert.deepEqual([pagesOf(ADDRESS), pagesOf(b), pagesOf(c)], [1, 2, 1], "the entry failing every time asked once")
+  })
+
+  it("gives an index that contradicts itself every time one more round, not five", async () => {
+    listed()
+    copies[ADDRESS] = [["2026-10-05T10:00:00Z", false]]
+    const answer = route
+    // its full answer lists nothing, its earliest copy does: every time
+    route = (url, method) => (new URL(url).pathname === "/cdx/search/cdx" && new URL(url).searchParams.get("limit") !== "1" ? { body: "" } : answer(url, method))
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /the Wayback Machine's index listed copies of the page when asked again/)
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
+  })
+
+  it("asks a token's logo once in the run, whatever the rounds", async () => {
+    copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
+    const verdict = (await date([token()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /its token logo was written 2025-05-01T00:00:00Z, before the submission/)
+    assert.equal(slept.filter((s) => s === 240).length, 5)
+    assert.equal(requests.filter((r) => r.method === "HEAD").length, 1)
+  })
+
+  it("starts no round without 15 s an entry left after its pause", async () => {
+    const many = Array.from({ length: 30 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
+    for (const address of many) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const answer = route
+    route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
+    // 9 minutes: a 4-minute pause and 5 minutes would fit, 30 entries at 15 s (7.5 minutes) would not
+    await date(many.map((address, i) => item({ key: String(i), address })), { archiveBudgetMs: 9 * 60000 })
+    assert.ok(!slept.includes(240))
   })
 
   it("pays by default, unchecked, when the archive refuses through every round", async () => {

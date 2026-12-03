@@ -500,8 +500,9 @@ source did not answer. The run's summary gives the counts.
 - **An archive that refuses is asked again.** The Wayback Machine at times
   refuses a machine's requests for a few minutes (HTTP 429, "suspected abusive
   bot traffic"), and the run then stops asking it for the round. Once every
-  entry has had its turn, the entries it left undated (it refused, did not
-  answer, or answered its index inconsistently) are dated again after a 4-minute pause,
+  entry has had its turn, the entries it left undated because it refused or
+  did not answer (or once, because its index contradicted itself) are dated
+  again after a 4-minute pause,
   up to 5 more rounds, within the archive's 60 minutes for the run, pauses
   included. On 2026-12-01 a refusal left 30 November entries undated (3 of
   them tagged before their submission were paid); dated again on 2026-12-03,
@@ -564,8 +565,11 @@ pages, are each not asked again in the round when they refuse this machine
 hours and refuse pages while the index answers) or fail for 2 entries in a
 row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks). The
 entries left undated are dated again after a 4-minute pause, up to 5 more
-rounds, within 60 minutes in all, pauses included; a failure the archive
-gives the same way every time (an HTTP 403 for a copy) is not waited for.
+rounds, within 60 minutes in all, pauses included, and a round starts only
+with 15 s an entry left (5 minutes at least). A failure the archive gives
+the same way every time (an HTTP 403 for a copy, an index answer that is no
+list) is not waited for, nor are the entries it kept from being asked; an
+index that contradicts itself gets one more round.
 The entries still undecided are paid by default. Token
 logos are asked one `HEAD` each, and an explorer whose logos fail 3 times in
 a row is not asked again. Expect about 10 minutes for a month like October
