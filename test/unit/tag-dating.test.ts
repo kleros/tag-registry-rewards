@@ -230,6 +230,8 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.equal(verdict.decision, "paid by default", "the unread copy might have contradicted eth-labels")
     assert.match(verdict.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
     assert.match(verdict.evidence, /eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's copies of the page could not be read to confirm it/)
+    assert.ok(!slept.includes(240), "no round for an answer it gives the same way every time")
+    assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 1, "its copy asked once")
   })
 
   it("never excludes on a token logo written before the submission: it dates the token's profile, which can come before its tag", async () => {
@@ -479,7 +481,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine did not answer \(HTTP 503\)/)
     }
-    assert.match(verdicts.get("3")!.evidence, /not asked again in this run/)
+    assert.match(verdicts.get("3")!.evidence, /not asked again in this round/)
     assert.equal(asked("web.archive.org"), 6, "3 attempts for each of the first 2 entries, none for the others")
     assert.deepEqual(slept.filter((s) => s >= 30), [30, 90, 30, 90], "backing off 30 s, then 90 s")
   })
@@ -516,7 +518,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
       assert.equal(verdicts.get(key)!.decision, "paid by default")
       assert.match(verdicts.get(key)!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\)/)
     }
-    assert.match(verdicts.get("2")!.evidence, /its pages not asked again in this run/)
+    assert.match(verdicts.get("2")!.evidence, /its pages not asked again in this round/)
     for (const key of ["1", "2"]) {
       assert.ok(
         verdicts.get(key)!.evidence.endsWith(`; archived copies: https://web.archive.org/web/20250116091735/https://etherscan.io/address/${ADDRESS}`),
@@ -577,6 +579,24 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     const indexAsked = (address: string) => requests.filter((r) => r.url.includes("/cdx/") && r.url.toLowerCase().includes(address)).length
     assert.equal(indexAsked(ADDRESS), 1, "the entry it decided is not asked about again")
     assert.equal(indexAsked(second), 2)
+  })
+
+  it("asks again for the entries a failure it gives every time left unasked, but not for the failing ones", async () => {
+    const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
+    for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const forbidden = [ADDRESS, b] // two in a row: its pages not asked again in the round
+    const answer = route
+    route = (url, method) =>
+      new URL(url).pathname.startsWith("/web/") && forbidden.some((a) => url.toLowerCase().endsWith(a)) ? { status: 403, body: "Forbidden" } : answer(url, method)
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
+    for (const key of ["1", "2"]) {
+      assert.equal(verdicts.get(key)!.decision, "paid by default")
+      assert.match(verdicts.get(key)!.evidence, /the Wayback Machine answered HTTP 403 for a copy/)
+    }
+    assert.equal(verdicts.get("3")!.decision, "excluded", "asked in the next round, without the two before it")
+    assert.deepEqual(slept.filter((s) => s === 240), [240], "one round, for the entry left unasked")
+    const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.toLowerCase().endsWith(address)).length
+    assert.deepEqual([pagesOf(ADDRESS), pagesOf(b), pagesOf(c)], [1, 1, 1])
   })
 
   it("pays by default, unchecked, when the archive refuses through every round", async () => {

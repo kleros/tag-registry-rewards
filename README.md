@@ -499,9 +499,9 @@ source did not answer. The run's summary gives the counts.
   eth-labels excludes it: an answer cut short reads the same as none.
 - **An archive that refuses is asked again.** The Wayback Machine at times
   refuses a machine's requests for a few minutes (HTTP 429, "suspected abusive
-  bot traffic"), and the run then stops asking it. Once every entry has had
-  its turn, the entries it left undated (it refused, did not answer, or
-  answered its index inconsistently) are dated again after a 4-minute pause,
+  bot traffic"), and the run then stops asking it for the round. Once every
+  entry has had its turn, the entries it left undated (it refused, did not
+  answer, or answered its index inconsistently) are dated again after a 4-minute pause,
   up to 5 more rounds, within the archive's 60 minutes for the run, pauses
   included. On 2026-12-01 a refusal left 30 November entries undated (3 of
   them tagged before their submission were paid); dated again on 2026-12-03,
@@ -559,11 +559,14 @@ query per entry (its latest 50 copies; for a page with more copies than that
 after the submission, two more for the copies on either side of it; one more
 where eth-labels would exclude on an empty answer), then an archived page only
 where there is one to read, 5 s apart. Its index, and its
-pages, are each not asked again in the run when they refuse this machine
-(HTTP 429 with no `Retry-After`: its bot block, which lasts hours and can
-refuse pages while the index answers), fail for 2 entries in a row (3
-attempts each, waiting 30 s, then 90 s, or as long as it asks), or after 30
-minutes in all; the entries they leave undecided are paid by default. Token
+pages, are each not asked again in the round when they refuse this machine
+(HTTP 429 with no `Retry-After`: its bot block, which can last minutes or
+hours and refuse pages while the index answers) or fail for 2 entries in a
+row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks). The
+entries left undated are dated again after a 4-minute pause, up to 5 more
+rounds, within 60 minutes in all, pauses included; a failure the archive
+gives the same way every time (an HTTP 403 for a copy) is not waited for.
+The entries still undecided are paid by default. Token
 logos are asked one `HEAD` each, and an explorer whose logos fail 3 times in
 a row is not asked again. Expect about 10 minutes for a month like October
 2026 (~70 tagged or unreadable entries) when the archive answers promptly; on
