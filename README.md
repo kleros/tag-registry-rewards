@@ -574,9 +574,12 @@ more rounds. Each round asks the archive afresh and eth-labels again
 if it failed, the entries asked least recently first (an entry skipped gets
 its turn in the next round, unless more than two entries a round fail ahead
 of it every time); an entry the archive had answered in full, left undated by
-eth-labels alone, reuses those answers. An entry's verdict is that of the last
-round that asked it, and one still undated says how many rounds it had (or
-that none fitted in the archive's time). A round starts only with its pause and
+eth-labels alone, reuses those answers, and has a round of its own (4
+minutes on) when the archive's wait does not fit, its index questions waiting
+for the archive. Rounds are decided on what each entry's dating met, not on
+its evidence's words. An entry dated gets that round's verdict; one still
+undated keeps the verdict where the archive answered most, and says how many
+rounds it had (or that none fitted in the archive's time). A round starts only with its pause and
 15 s an entry (5 minutes at least; a minute for a round for eth-labels alone)
 left of the archive's 60 minutes for the run, pauses included. The entries
 still undecided are paid by default. An entry only the

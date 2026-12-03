@@ -120,8 +120,6 @@ const ARCHIVE_RETRY_PAUSE_SECONDS = 240
 // a round starts only with this much of the archive's time left after its pause
 const ARCHIVE_ROUND_MIN_SECONDS = 300
 const ARCHIVE_ROUND_SECONDS_PER_ENTRY = 15
-const RETRIED = /the Wayback Machine|eth-labels could not be read/
-const CONTRADICTED = /the Wayback Machine's index listed (copies|no copy) of the page when asked again/
 // The latest copies of a page asked for at once: all of them for nearly any
 // entry, so one request finds the copies on both sides of the submission.
 const INDEX_ROWS = 50
@@ -377,6 +375,18 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   const logoSettled = new Map<string, { at: number } | { note: string }>() // per item: a logo answer kept for the run
   let ethLabels: EthLabels | string | undefined // read on first need
   const skipped = new Set<string>() // the items the round did not ask, the archive being down for it
+  // What an item's dating met (set as it goes, read once it returns): the
+  // archive failing for it (it refused, did not answer, answered its index
+  // inconsistently or ran out of time), its index contradicting itself,
+  // eth-labels not read, and how much the archive answered (`rank`: -1 out of
+  // time, 0 its index not answering, 1 its pages not all read, 2 all).
+  interface Met {
+    archiveFailed: boolean
+    contradicted: boolean
+    ethLabelsFailed: boolean
+    rank: number
+  }
+  let met: Met = { archiveFailed: false, contradicted: false, ethLabelsFailed: false, rank: 2 }
   // when the archive asked to be left alone until (ms), refusing with a Retry-After
   let leftAloneUntil = 0
   const heedRefusal = (err: ArchiveUnreachable): void => {
@@ -437,7 +447,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (!(err instanceof ArchiveUnreachable)) throw err
       heedRefusal(err)
       if (++indexFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in this round`
+        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in that round`
         console.warn(`[explorer-dating] ${indexDown}`)
       }
       return unanswered(err.message)
@@ -478,7 +488,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       if (!(err instanceof ArchiveUnreachable)) throw err
       heedRefusal(err)
       if (++pageFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        pagesDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; its pages not asked again in this round`
+        pagesDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; its pages not asked again in that round`
         console.warn(`[explorer-dating] ${pagesDown}`)
       }
       return { ...findings, failure: err.message }
@@ -515,7 +525,15 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   // page's earliest copy, since an answer cut short reads the same as none.
   // Why that contradicts the empty answer, or null.
   const confirmEmptyAnswer = async (item: DatingItem, sub: number, empty: "all" | "before"): Promise<string | null> => {
-    const failed = (why: string): string => `the Wayback Machine could not be asked again for the page's copies (${why})`
+    const failed = (why: string): string => {
+      met.archiveFailed = true
+      return `the Wayback Machine could not be asked again for the page's copies (${why})`
+    }
+    const contradiction = (why: string): string => {
+      met.archiveFailed = true
+      met.contradicted = true
+      return why
+    }
     if (indexDown) {
       skipped.add(item.key)
       return failed(indexDown)
@@ -526,15 +544,15 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       indexFailures = 0
       // "before" follows an answer that listed copies after the submission:
       // no earliest copy at all contradicts it too
-      if (empty === "before" && earliest.length === 0) return "the Wayback Machine's index listed no copy of the page when asked again"
+      if (empty === "before" && earliest.length === 0) return contradiction("the Wayback Machine's index listed no copy of the page when asked again")
       const contradicts = empty === "all" ? earliest.length > 0 : earliest.some((c) => c.at < sub)
-      return contradicts ? "the Wayback Machine's index listed copies of the page when asked again" : null
+      return contradicts ? contradiction("the Wayback Machine's index listed copies of the page when asked again") : null
     } catch (err) {
       if (!(err instanceof ArchiveUnreachable)) throw err
       heedRefusal(err)
       // counted with askArchive's: an index that keeps failing here stops too
       if (++indexFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
-        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in this round`
+        indexDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; not asked again in that round`
         console.warn(`[explorer-dating] ${indexDown}`)
       }
       return failed(err.message)
@@ -542,6 +560,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   }
 
   const dateOne = async (item: DatingItem): Promise<DatingVerdict> => {
+    met = { archiveFailed: false, contradicted: false, ethLabelsFailed: false, rank: 2 }
     const sub = item.submissionTime
     const today = item.tagged === true ? `tagged today (${(item.names || []).join("; ") || "name not read"})` : "its explorer could not be read"
     if (!sub) return { decision: "paid by default", evidence: `${today}; the indexer gave no submission time to compare with` }
@@ -552,6 +571,10 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     const notes: string[] = []
     let unconfirmedEvidence = false // of a tag before the submission
     const archive = isEtherscanBuilt(item.host) ? await askArchive(item, sub) : null
+    if (archive && (!archive.answered || archive.failure)) {
+      met.archiveFailed = true
+      met.rank = /time budget for the run is spent/.test(archive.failure) ? -1 : archive.answered ? 1 : 0
+    }
 
     // Why evidence of the tag before the submission cannot exclude against
     // the archive, or null: the archive must have answered, its earliest copy
@@ -604,7 +627,10 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
         ethLabels = await loadEthLabels()
         if (typeof ethLabels === "string") console.warn(`[explorer-dating] eth-labels could not be read: ${ethLabels}`)
       }
-      if (typeof ethLabels === "string") notes.push(`eth-labels could not be read (${ethLabels})`)
+      if (typeof ethLabels === "string") {
+        met.ethLabelsFailed = true
+        notes.push(`eth-labels could not be read (${ethLabels})`)
+      }
       else {
         const name = ethLabels.tags.get(`${item.chainId}:${item.address.toLowerCase()}`)
         if (name && ethLabels.at < sub) {
@@ -665,63 +691,93 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     }
   }
 
-  for (const item of toDate) out.set(item.key, await dateOne(item))
-
-  // The rounds (ARCHIVE_RETRY_ROUNDS): each asks the archive afresh (a refusal
-  // stopped it for that round only) and eth-labels again if it failed, the
-  // items asked least recently first, so items failing ahead of them cannot
-  // keep them from their turn. An item the archive answered in full, dated
-  // again for eth-labels alone, reuses those answers. An item's verdict is
-  // that of the last round that asked it.
-  const retried = (verdict: DatingVerdict): boolean => verdict.decision === "paid by default" && RETRIED.test(verdict.evidence)
+  // The first pass. Each item's latest dating that asked it decides its
+  // rounds; its published verdict is the one where the archive answered most
+  // while it stays undated (a later round can only add to it), its own once
+  // dated.
+  const latest = new Map<string, { verdict: DatingVerdict; met: Met }>()
+  const publishedRank = new Map<string, number>()
+  const undated = (key: string): boolean => {
+    const last = latest.get(key) as { verdict: DatingVerdict; met: Met }
+    return last.verdict.decision === "paid by default" && (last.met.archiveFailed || last.met.ethLabelsFailed)
+  }
   // an index that contradicted itself, perhaps the same way every time, is
   // asked one more round: a second contradiction ends its rounds
   const contradicted = new Set<string>()
   const done = new Set<string>()
-  const noteContradiction = (key: string, verdict: DatingVerdict): void => {
-    if (!CONTRADICTED.test(verdict.evidence)) return
-    if (contradicted.has(key)) done.add(key)
-    contradicted.add(key)
+  const record = (key: string, verdict: DatingVerdict, m: Met): void => {
+    latest.set(key, { verdict, met: m })
+    if (m.contradicted) {
+      if (contradicted.has(key)) done.add(key)
+      contradicted.add(key)
+    }
+    if (!undated(key) || m.rank >= (publishedRank.get(key) ?? -2)) {
+      out.set(key, verdict)
+      publishedRank.set(key, m.rank)
+    }
   }
-  for (const item of toDate) noteContradiction(item.key, out.get(item.key) as DatingVerdict)
-  const roundFor = (item: DatingItem): boolean => retried(out.get(item.key) as DatingVerdict) && !done.has(item.key)
+  for (const item of toDate) {
+    const verdict = await dateOne(item)
+    record(item.key, verdict, met)
+  }
+
+  // The rounds (ARCHIVE_RETRY_ROUNDS): each asks the archive afresh (a refusal
+  // stopped it for that round only) and eth-labels again if it failed, the
+  // items asked least recently first, so items failing ahead of them cannot
+  // keep them from their turn. An item the archive answered in full, left
+  // undated by eth-labels alone, reuses those answers.
   const rounds = options.archiveRetryRounds ?? ARCHIVE_RETRY_ROUNDS
   const lastAsked = new Map<string, number>() // the last round that asked an item (1: the first pass)
   for (const item of toDate) if (!skipped.has(item.key)) lastAsked.set(item.key, 1)
   const roundsIn = new Map<string, number>() // the rounds an item had, the first pass included
   const missedIn = new Map<string, number>() // of those, the rounds that did not ask it (skipped)
   for (const key of Array.from(skipped)) missedIn.set(key, 1)
+  const reusing = (item: DatingItem): boolean => {
+    const last = latest.get(item.key) as { verdict: DatingVerdict; met: Met }
+    return findingsOf.has(item.key) && !last.met.archiveFailed && last.met.ethLabelsFailed
+  }
   let noRoom = false
   for (let round = 1; round <= rounds; round++) {
-    const again = toDate.filter(roundFor).sort((a, b) => (lastAsked.get(a.key) || 0) - (lastAsked.get(b.key) || 0))
-    if (again.length === 0) break
-    const entries = `${again.length} entr${again.length === 1 ? "y" : "ies"}`
+    let items = toDate
+      .filter((item) => undated(item.key) && !done.has(item.key))
+      .sort((a, b) => (lastAsked.get(a.key) || 0) - (lastAsked.get(b.key) || 0))
+    if (items.length === 0) break
     // the pause, longer if the archive asked to be left alone longer; then the
-    // round's time for the entries that will ask it (not those that reuse its
-    // answers for eth-labels: a minute for the index questions they may ask)
-    const reusing = (item: DatingItem): boolean =>
-      findingsOf.has(item.key) && !/the Wayback Machine/.test((out.get(item.key) as DatingVerdict).evidence)
-    const asking = again.filter((item) => !reusing(item)).length
-    // a round for eth-labels alone does not wait for the archive
-    const pause = asking > 0 ? Math.max(ARCHIVE_RETRY_PAUSE_SECONDS, Math.ceil((leftAloneUntil - Date.now()) / 1000)) : ARCHIVE_RETRY_PAUSE_SECONDS
-    const needed = pause + (asking > 0 ? Math.max(ARCHIVE_ROUND_MIN_SECONDS, ARCHIVE_ROUND_SECONDS_PER_ENTRY * asking) : 60)
-    if (archiveDeadline !== undefined && Date.now() + needed * 1000 >= archiveDeadline) {
-      console.warn(`[explorer-dating] ${entries} left undated, and the Wayback Machine's time for the run leaves no room for another round`)
-      noRoom = true
-      break
+    // round's time for the items that will ask it (those that reuse its
+    // answers for eth-labels need a minute, for the index questions they may ask)
+    const asking = items.filter((item) => !reusing(item)).length
+    const leftAlone = Math.ceil((leftAloneUntil - Date.now()) / 1000)
+    let pause = asking > 0 ? Math.max(ARCHIVE_RETRY_PAUSE_SECONDS, leftAlone) : ARCHIVE_RETRY_PAUSE_SECONDS
+    const fits = (seconds: number): boolean => archiveDeadline === undefined || Date.now() + seconds * 1000 < archiveDeadline
+    if (!fits(pause + (asking > 0 ? Math.max(ARCHIVE_ROUND_MIN_SECONDS, ARCHIVE_ROUND_SECONDS_PER_ENTRY * asking) : 60))) {
+      // the archive's wait does not fit: a round for eth-labels alone still may
+      const forLabels = items.filter(reusing)
+      if (forLabels.length > 0 && asking > 0 && fits(ARCHIVE_RETRY_PAUSE_SECONDS + 60)) {
+        items = forLabels
+        pause = ARCHIVE_RETRY_PAUSE_SECONDS
+      } else {
+        const entries = `${items.length} entr${items.length === 1 ? "y" : "ies"}`
+        console.warn(`[explorer-dating] ${entries} left undated, and the Wayback Machine's time for the run leaves no room for another round`)
+        noRoom = true
+        break
+      }
     }
+    const entries = `${items.length} entr${items.length === 1 ? "y" : "ies"}`
     console.warn(`[explorer-dating] ${entries} left undated: asking again in ${pause} s (round ${round + 1} of ${rounds + 1})`)
+    // a pause shorter than the wait it asked for (a round for eth-labels alone):
+    // the archive is not asked in the round (its index questions skipped)
+    const stillAlone = leftAlone > pause ? `the Wayback Machine asked to be left alone until ${iso(Math.ceil(leftAloneUntil / 1000))}` : ""
     await sleep(pause)
-    indexDown = ""
+    indexDown = stillAlone
     indexFailures = 0
     pagesDown = ""
     pageFailures = 0
     skipped.clear()
     if (typeof ethLabels === "string") ethLabels = undefined
     let decided = 0
-    for (const item of again) {
+    for (const item of items) {
       roundsIn.set(item.key, (roundsIn.get(item.key) || 1) + 1)
-      if (reusing(item)) reuse.add(item.key) // the archive answered in full: only eth-labels left it undated
+      if (reusing(item)) reuse.add(item.key)
       const verdict = await dateOne(item)
       reuse.delete(item.key)
       if (skipped.has(item.key)) {
@@ -729,17 +785,16 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
         continue
       }
       lastAsked.set(item.key, round + 1)
-      noteContradiction(item.key, verdict)
-      out.set(item.key, verdict) // the last round that asked it gives its verdict
-      if (!datedUnchecked(verdict)) decided++
+      record(item.key, verdict, met)
+      if (!undated(item.key)) decided++
     }
-    console.log(`[explorer-dating] round ${round + 1}: ${decided} of ${again.length} no longer undated`)
+    console.log(`[explorer-dating] round ${round + 1}: ${decided} of ${items.length} no longer undated`)
   }
   // a verdict still undated says how many rounds it had, before the copies it names
   if (rounds > 0) {
     for (const item of toDate) {
+      if (!undated(item.key)) continue
       const verdict = out.get(item.key) as DatingVerdict
-      if (!retried(verdict)) continue
       const n = roundsIn.get(item.key) || 1
       const k = missedIn.get(item.key) || 0
       const note =
