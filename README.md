@@ -496,9 +496,18 @@ source did not answer. The run's summary gives the counts.
   the tag, sometimes years before the commit). When the index answers that a
   page was never archived, or has no copy before the submission, that is
   checked against the page's earliest copy, asked for in another form, before
-  eth-labels excludes it: an answer cut short reads the same as none. An
-  archive that does not answer, refuses, or runs out of time leaves the entry
-  paid by default, saying so.
+  eth-labels excludes it: an answer cut short reads the same as none.
+- **An archive that refuses is asked again.** The Wayback Machine at times
+  refuses a machine's requests for a few minutes (HTTP 429, "suspected abusive
+  bot traffic"), and the run then stops asking it for the round. Once every
+  entry has had its turn, the entries the archive or eth-labels left undated
+  are dated again after a 4-minute pause, up to 5 more rounds, within the
+  archive's 60 minutes for the run, pauses included. On 2026-12-01 a refusal
+  left 30 November entries undated (3 of them tagged before their submission
+  were paid); dated again on 2026-12-03, all 30 were decided after three
+  pauses. An archive that still does not answer, refuses, or runs out of time
+  leaves the entry paid by default, saying so (with the rounds it had), and
+  the run counts it.
 - A logo written before the submission excludes nothing: it dates the
   token's explorer profile, not its name tag, and profiles without a tag
   exist (COMP, TROLL and BabyPepe on etherscan.io show a logo and no tag), so
@@ -543,21 +552,53 @@ source did not answer. The run's summary gives the counts.
 end, since the rule is then not applied at all. `prefetch` never runs it.
 Each Etherscan-built explorer is read at one page per 2 s, all of them side by
 side, and Blockscout 50 addresses per request: half a month's entries took
-under 2 minutes. The dating downloads eth-labels' file (~12 MB) once, reads a
+under 2 minutes. The dating downloads eth-labels' file (~12 MB) once (again in
+a later round if it could not be read), reads a
 tagged token's logo date with one `HEAD` request where no copy or listing
 decided it, and asks the Wayback Machine one request at a time: one index
 query per entry (its latest 50 copies; for a page with more copies than that
 after the submission, two more for the copies on either side of it; one more
 where eth-labels would exclude on an empty answer), then an archived page only
 where there is one to read, 5 s apart. Its index, and its
-pages, are each not asked again in the run when they refuse this machine
-(HTTP 429 with no `Retry-After`: its bot block, which lasts hours and can
-refuse pages while the index answers), fail for 2 entries in a row (3
-attempts each, waiting 30 s, then 90 s, or as long as it asks), or after 30
-minutes in all; the entries they leave undecided are paid by default. Token
-logos are asked one `HEAD` each, and an explorer whose logos fail 3 times in
-a row is not asked again. Expect about 10 minutes for a month like October
-2026 (~70 tagged or unreadable entries) when the archive answers promptly; on
+pages, are each not asked again in the round when they refuse this machine
+(HTTP 429 with no `Retry-After`: its bot block, which can last minutes or
+hours and refuse pages while the index answers) or fail for 2 entries in a
+row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks).
+
+Once every entry has had its turn, the entries the archive or eth-labels left
+undated (it refused, did not answer, answered inconsistently or ran out of
+time; eth-labels could not be read) are dated again after a 4-minute pause
+(longer if the archive asked, refusing, to be left alone longer, unless the
+round is for eth-labels alone), up to 5
+more rounds. Each round asks the archive afresh and eth-labels again
+if it failed, the entries asked least recently first (an entry skipped gets
+its turn in the next round, unless more than two entries a round fail ahead
+of it every time); an entry the archive had answered in full, left undated by
+eth-labels alone, reuses those answers, and has a round of its own (4
+minutes on) when the archive's wait does not fit, its index questions waiting
+for the archive. Rounds are decided on what each entry's dating met, not on
+its evidence's words. An entry dated gets that round's verdict; one still
+undated keeps the verdict where the archive answered most, and says how many
+rounds it had (or that none fitted in the archive's time). A round starts only with its pause and
+15 s an entry (5 minutes at least; a minute for a round for eth-labels alone)
+left of the archive's 60 minutes for the run, pauses included. The entries
+still undecided are paid by default. An entry only the
+registries left undated is not dated again: their lookup keeps its failure
+for the run. A failure that comes back every time costs the pauses (4 minutes
+each, or as long as the archive asked when refusing, within its time) and
+changes nothing; an index that contradicts itself is asked one more round,
+not five. A copy the archive no longer has (HTTP 404, 410) is passed over for
+the next one; any other answer for a copy, a 403 included, is the archive
+failing.
+
+Token logos are asked one `HEAD` each (again in a later round only if it
+failed), and an explorer whose logos fail 3 times in a row is not asked
+again in the run. Expect about 10 minutes for a month like October 2026 (~70
+tagged or unreadable entries) when the archive answers promptly, about 25
+minutes when it refuses for a few minutes, and up to an hour, its time for
+the run, when it answers but slowly or asks to be left alone (up to 30
+minutes before rounds existed), plus eth-labels' and the logos' requests,
+which come on top; on
 2026-11-12 an earlier version needed 17 minutes for 8 entries while the
 archive slowed this machine down, and the archive then refused it for over a
 day after a day of research traffic from it (its notice asks to email
