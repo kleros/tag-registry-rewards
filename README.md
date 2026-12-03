@@ -582,10 +582,14 @@ undecided are paid by default, their evidence saying how many rounds they had
 registries left undated is not dated again: their lookup keeps its failure
 for the run. A failure that comes back every time costs the pauses (4 minutes
 each, or as long as the archive asked when refusing, within its time) and
-changes nothing. A copy the archive forbids or no longer serves (HTTP 401,
-403, 404, 410 or 451) is passed over for the next one, not taken for the
-archive failing; an unread newer copy still keeps an entry from being
-excluded.
+changes nothing; an index that contradicts itself gets one more round, not
+five. A copy the archive no longer has (HTTP 404, 410) is passed over for
+the next one. One it forbids this machine (HTTP 401, 403, 451) is passed over
+too, but with no copy of the page read, the archive failed for that entry:
+it is dated again in rounds, and does not count toward giving up on the
+other entries' pages. An unread newer copy still keeps an entry from being
+excluded. A later round never replaces a verdict with one where the
+archive's index answered less.
 
 Token logos are asked one `HEAD` each (again in a later round only if it
 failed), and an explorer whose logos fail 3 times in a row is not asked
