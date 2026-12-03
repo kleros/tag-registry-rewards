@@ -593,7 +593,9 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
     const answer = route
     route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
-    assert.equal((await date([item()], { archiveBudgetMs: 8 * 60000 })).get("a")!.decision, "paid by default")
+    const alone = (await date([item()], { archiveBudgetMs: 8 * 60000 })).get("a")!
+    assert.equal(alone.decision, "paid by default")
+    assert.match(alone.evidence, /; not dated again: the Wayback Machine's time for the run left no room for another round; archived copies: /)
     assert.ok(!slept.includes(240), "a 4-minute pause and 5 minutes do not fit in 8")
     const many = Array.from({ length: 30 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
     for (const address of many) copies[address] = [["2025-01-16T09:17:35Z", true]]
@@ -636,7 +638,10 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     const verdicts = await date([item({ key: "1" }), item({ key: "2", address: B }), item({ key: "3", address: C })], { archiveRetryRounds: 1 })
     assert.match(
       verdicts.get("3")!.evidence,
-      new RegExp(`its pages not asked again in this round\\); archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`),
+      new RegExp(
+        `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes apart; ` +
+          `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${C}$`
+      ),
       "round 1's verdict, naming its copy, not round 2's index refusal"
     )
     assert.match(verdicts.get("2")!.evidence, /the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes apart; archived copies: /)
@@ -657,6 +662,20 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(verdict.evidence, /^eth-labels lists the public name tag "Treat: TREAT Token"/)
     assert.equal(asked("api.github.com"), 2)
     assert.deepEqual(slept.filter((s) => s === 240), [240])
+    assert.equal(requests.filter((r) => r.url.includes("limit=-50")).length, 1, "the archive, which had answered in full, not asked again")
+  })
+
+  it("asks first in a round the entries asked least recently, so entries failing every time cannot keep one from its turn", async () => {
+    const [P, Q, X, Y, R] = Array.from({ length: 5 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
+    for (const address of [P, Q, X, Y, R]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const silent = [P, Q, X, Y] // their copies never answer: two in a row take the pages down for the round
+    const answer = route
+    route = (url, method) =>
+      new URL(url).pathname.startsWith("/web/") && silent.some((a) => url.endsWith(a)) ? { status: 503, body: "busy" } : answer(url, method)
+    const verdicts = await date([P, Q, X, Y, R].map((address, i) => item({ key: String(i), address })))
+    // first pass: P, Q fail, X, Y, R skipped; round 2: X, Y fail, R skipped; round 3: R first
+    assert.equal(verdicts.get("4")!.decision, "excluded")
+    assert.equal(pagesOf(R), 1)
   })
 
   it("asks a token's logo once it gave its date, whatever the rounds", async () => {

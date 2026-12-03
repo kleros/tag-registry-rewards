@@ -568,11 +568,14 @@ Once every entry has had its turn, the entries the archive or eth-labels left
 undated (it refused, did not answer, answered inconsistently or ran out of
 time; eth-labels could not be read) are dated again after a 4-minute pause,
 up to 5 more rounds. Each round asks the archive afresh and eth-labels again
-if it failed, the entries the round before skipped first. A round that did
-not ask an entry, or only ran out of time on it, leaves its verdict. A round
-starts only with 15 s an entry (5 minutes at least) left of the archive's 60
-minutes for the run, pauses included. The entries still undecided are paid by
-default, their evidence saying how many rounds they had. An entry only the
+if it failed, the entries asked least recently first (so entries failing
+every time cannot keep another from its turn); an entry the archive had
+answered in full, left undated by eth-labels alone, reuses those answers. A
+round that did not ask an entry, or only ran out of time on it, leaves its
+verdict. A round starts only with 15 s an entry (5 minutes at least) left of
+the archive's 60 minutes for the run, pauses included. The entries still
+undecided are paid by default, their evidence saying how many rounds they had
+(or that no round fitted in the archive's time). An entry only the
 registries left undated is not dated again: their lookup keeps its failure
 for the run. A failure that comes back every time costs the pauses, up to 20
 minutes, and changes nothing.

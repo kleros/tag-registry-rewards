@@ -352,8 +352,10 @@ const loadEthLabels = async (): Promise<EthLabels | string> => {
 
 // Each item's verdict, keyed by item.key. Items read untagged today get none:
 // they are kept as they are. The archive and the logos are asked one request
-// at a time; what stops answering, refuses, or runs out of time is not asked
-// again in the run (its items are then paid by default, saying so).
+// at a time; what stops answering or refuses is not asked again in the round
+// (the logos in the run), and the items the archive or eth-labels left undated
+// are dated again in later rounds (ARCHIVE_RETRY_ROUNDS); those still undated
+// are paid by default, saying so.
 export const dateExplorerTags = async (items: DatingItem[], options: DatingOptions): Promise<Map<string, DatingVerdict>> => {
   const out = new Map<string, DatingVerdict>()
   const toDate = items.filter((item) => item.tagged !== false)
@@ -370,6 +372,10 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   const logoSettled = new Map<string, { at: number } | { note: string }>() // per item: a logo answer kept for the run
   let ethLabels: EthLabels | string | undefined // read on first need
   const skipped = new Set<string>() // the items the round did not ask, the archive being down for it
+  // an item's archive findings when it answered all it was asked, reused in a
+  // round that dates the item again for eth-labels alone (`reuse`)
+  const findingsOf = new Map<string, ArchiveFindings>()
+  const reuse = new Set<string>()
 
   const askArchive = async (item: DatingItem, sub: number): Promise<ArchiveFindings> => {
     const unanswered = (failure: string): ArchiveFindings => ({
@@ -384,6 +390,8 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       emptyAnswer: null,
       links: [archiveCalendar(item.host, item.address)],
     })
+    const known = findingsOf.get(item.key)
+    if (known && reuse.has(item.key)) return known
     if (indexDown) {
       skipped.add(item.key)
       return unanswered(indexDown)
@@ -435,7 +443,10 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       emptyAnswer,
       links: [before[0], after[0]].filter((copy): copy is Copy => copy !== undefined).map(copyLink),
     }
-    if (findings.copies === 0) return findings
+    if (findings.copies === 0) {
+      findingsOf.set(item.key, findings)
+      return findings
+    }
     if (pagesDown) {
       skipped.add(item.key)
       return { ...findings, failure: pagesDown }
@@ -450,6 +461,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
         findings.beforeUnreadAt = newest !== null && (!findings.before || findings.before.at < newest) ? newest : null
       }
       pageFailures = 0
+      findingsOf.set(item.key, findings)
       return findings
     } catch (err) {
       if (!(err instanceof ArchiveUnreachable)) throw err
@@ -644,22 +656,26 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
 
   // The rounds (ARCHIVE_RETRY_ROUNDS): each asks the archive afresh (a refusal
   // stopped it for that round only) and eth-labels again if it failed, the
-  // items the round before skipped first, so items failing ahead of them
-  // cannot keep them from their turn. A round that did not ask an item, or
-  // only ran out of the archive's time on it, leaves its earlier verdict.
+  // items asked least recently first, so items failing ahead of them cannot
+  // keep them from their turn. An item the archive answered in full, dated
+  // again for eth-labels alone, reuses those answers. A round that did not ask
+  // an item, or only ran out of the archive's time on it, leaves its verdict.
   const retried = (verdict: DatingVerdict): boolean => verdict.decision === "paid by default" && RETRIED.test(verdict.evidence)
   const rounds = options.archiveRetryRounds ?? ARCHIVE_RETRY_ROUNDS
-  const roundsOf = new Map<string, number>() // the round an item's verdict comes from, from 2
+  const lastAsked = new Map<string, number>() // the last round that asked an item (1: the first pass)
+  for (const item of toDate) if (!skipped.has(item.key)) lastAsked.set(item.key, 1)
+  const roundsIn = new Map<string, number>() // the rounds an item had, the first pass included
+  let noRoom = false
   for (let round = 1; round <= rounds; round++) {
-    const first = new Set(skipped)
     const again = toDate
       .filter((item) => retried(out.get(item.key) as DatingVerdict))
-      .sort((a, b) => Number(!first.has(a.key)) - Number(!first.has(b.key)))
+      .sort((a, b) => (lastAsked.get(a.key) || 0) - (lastAsked.get(b.key) || 0))
     if (again.length === 0) break
     const entries = `${again.length} entr${again.length === 1 ? "y" : "ies"}`
     const needed = ARCHIVE_RETRY_PAUSE_SECONDS + Math.max(ARCHIVE_ROUND_MIN_SECONDS, ARCHIVE_ROUND_SECONDS_PER_ENTRY * again.length)
     if (archiveDeadline !== undefined && Date.now() + needed * 1000 >= archiveDeadline) {
       console.warn(`[explorer-dating] ${entries} left undated, and the Wayback Machine's time for the run leaves no room for another round`)
+      noRoom = true
       break
     }
     console.warn(`[explorer-dating] ${entries} left undated: asking again in ${ARCHIVE_RETRY_PAUSE_SECONDS} s (round ${round + 1} of ${rounds + 1})`)
@@ -672,21 +688,35 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     if (typeof ethLabels === "string") ethLabels = undefined
     let dated = 0
     for (const item of again) {
+      roundsIn.set(item.key, (roundsIn.get(item.key) || 1) + 1)
+      // the archive answered in full: only eth-labels left it undated
+      if (!/the Wayback Machine/.test((out.get(item.key) as DatingVerdict).evidence)) reuse.add(item.key)
       const verdict = await dateOne(item)
-      if (skipped.has(item.key) || (retried(verdict) && TIMED_OUT.test(verdict.evidence))) continue
-      roundsOf.set(item.key, round + 1)
+      reuse.delete(item.key)
+      if (skipped.has(item.key)) continue
+      lastAsked.set(item.key, round + 1)
+      if (retried(verdict) && TIMED_OUT.test(verdict.evidence)) continue
       out.set(item.key, verdict)
       if (!retried(verdict)) dated++
     }
     console.log(`[explorer-dating] round ${round + 1}: ${dated} of ${again.length} dated`)
   }
-  // a verdict still undated after rounds says so, before the copies it names
-  for (const [key, n] of Array.from(roundsOf.entries())) {
-    const verdict = out.get(key) as DatingVerdict
-    if (!retried(verdict)) continue
-    const note = `; still undated after ${n} rounds, ${ARCHIVE_RETRY_PAUSE_SECONDS / 60} minutes apart`
-    const at = verdict.evidence.indexOf("; archived copies: ")
-    out.set(key, { ...verdict, evidence: at < 0 ? verdict.evidence + note : verdict.evidence.slice(0, at) + note + verdict.evidence.slice(at) })
+  // a verdict still undated says how many rounds it had, before the copies it names
+  if (rounds > 0) {
+    for (const item of toDate) {
+      const verdict = out.get(item.key) as DatingVerdict
+      if (!retried(verdict)) continue
+      const n = roundsIn.get(item.key) || 1
+      const note =
+        n > 1
+          ? `; still undated after ${n} rounds, ${ARCHIVE_RETRY_PAUSE_SECONDS / 60} minutes apart`
+          : noRoom
+          ? "; not dated again: the Wayback Machine's time for the run left no room for another round"
+          : ""
+      if (!note) continue
+      const at = verdict.evidence.indexOf("; archived copies: ")
+      out.set(item.key, { ...verdict, evidence: at < 0 ? verdict.evidence + note : verdict.evidence.slice(0, at) + note + verdict.evidence.slice(at) })
+    }
   }
   return out
 }
