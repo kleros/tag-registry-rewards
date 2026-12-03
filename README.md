@@ -500,15 +500,13 @@ source did not answer. The run's summary gives the counts.
 - **An archive that refuses is asked again.** The Wayback Machine at times
   refuses a machine's requests for a few minutes (HTTP 429, "suspected abusive
   bot traffic"), and the run then stops asking it for the round. Once every
-  entry has had its turn, the entries it left undated because it refused or
-  did not answer (or once, because its index contradicted itself) are dated
-  again after a 4-minute pause,
-  up to 5 more rounds, within the archive's 60 minutes for the run, pauses
-  included. On 2026-12-01 a refusal left 30 November entries undated (3 of
-  them tagged before their submission were paid); dated again on 2026-12-03,
-  all 30 were decided after three pauses. An archive that still does not
-  answer, refuses, or runs out of time leaves the entry paid by default,
-  saying so, and the run counts it.
+  entry has had its turn, the entries left undated are dated again after a
+  4-minute pause, up to 5 more rounds, within the archive's 60 minutes for the
+  run, pauses included. On 2026-12-01 a refusal left 30 November entries
+  undated (3 of them tagged before their submission were paid); dated again
+  on 2026-12-03, all 30 were decided after three pauses. An archive that still
+  does not answer, refuses, or runs out of time leaves the entry paid by
+  default, saying so (with the rounds it had), and the run counts it.
 - A logo written before the submission excludes nothing: it dates the
   token's explorer profile, not its name tag, and profiles without a tag
   exist (COMP, TROLL and BabyPepe on etherscan.io show a logo and no tag), so
@@ -563,17 +561,31 @@ where there is one to read, 5 s apart. Its index, and its
 pages, are each not asked again in the round when they refuse this machine
 (HTTP 429 with no `Retry-After`: its bot block, which can last minutes or
 hours and refuse pages while the index answers) or fail for 2 entries in a
-row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks). The
-entries left undated are dated again after a 4-minute pause, up to 5 more
-rounds, within 60 minutes in all, pauses included, and a round starts only
-with 15 s an entry left (5 minutes at least). A failure the archive gives
-the same way every time (an HTTP 403 for a copy, an index answer that is no
-list) is not waited for, nor are the entries it kept from being asked; an
-index that contradicts itself gets one more round.
-The entries still undecided are paid by default. Token
-logos are asked one `HEAD` each, and an explorer whose logos fail 3 times in
-a row is not asked again. Expect about 10 minutes for a month like October
-2026 (~70 tagged or unreadable entries) when the archive answers promptly; on
+row (3 attempts each, waiting 30 s, then 90 s, or as long as it asks).
+
+Once every entry has had its turn, these are dated again after a 4-minute
+pause, up to 5 more rounds:
+
+- the entries the archive refused or did not answer, every round;
+- the entries whose index answer contradicted another or was no list
+  (cut short, or a quirk it repeats), one more round;
+- the entries not asked because the archive was down for the round, whatever
+  took it down;
+- the entries eth-labels could not be read for (it is read again).
+
+An entry whose copy the archive answers the same way every time (an HTTP 403)
+is not asked again. No round follows one that dated nothing and met no
+refusal or silence to wait out. A round starts only with 15 s an entry left
+(5 minutes at least) of the archive's 60 minutes for the run, pauses
+included. The entries still undecided are paid by default, and their
+evidence says how many rounds they had.
+
+Token logos are asked one `HEAD` each (again in a later round only if one
+failed), and an explorer whose logos fail 3 times in a row is not asked
+again. Expect about 10 minutes for a month like October 2026 (~70 tagged or
+unreadable entries) when the archive answers promptly, about 25 minutes when
+it refuses for a few minutes, and up to an hour, its time for the run, when
+it answers but slowly (up to 30 minutes before rounds existed); on
 2026-11-12 an earlier version needed 17 minutes for 8 entries while the
 archive slowed this machine down, and the archive then refused it for over a
 day after a day of research traffic from it (its notice asks to email

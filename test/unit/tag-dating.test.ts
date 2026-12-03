@@ -581,15 +581,62 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.equal(indexAsked(second), 2)
   })
 
-  it("waits for no round when failures the archive gives every time took it down, as before rounds (an archive-wide 403)", async () => {
-    const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
-    for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+  it("stops the rounds after one that dated nothing and met no refusal or silence (an archive-wide 403)", async () => {
+    const six = Array.from({ length: 6 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
+    for (const address of six) copies[address] = [["2025-01-16T09:17:35Z", true]]
     const answer = route
     route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 403, body: "Forbidden" } : answer(url, method))
+    const verdicts = await date(six.map((address, i) => item({ key: String(i + 1), address })))
+    for (const key of ["1", "2", "3", "4", "5", "6"]) assert.equal(verdicts.get(key)!.decision, "paid by default")
+    assert.deepEqual(slept.filter((s) => s === 240), [240], "round 2 asks the 4 left unasked, fails the same way on 2: no round 3")
+    const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.endsWith(address)).length
+    assert.deepEqual(six.map(pagesOf), [1, 1, 1, 1, 0, 0])
+    assert.match(verdicts.get("5")!.evidence, /its pages not asked again in this round\); dated in 2 rounds, 4 minutes apart; archived copies: /)
+  })
+
+  it("asks again for every entry left unasked, whatever failure came last (one that may pass, then a 403)", async () => {
+    const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
+    for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    let silent = 3 // its first copy's 3 attempts: no answer
+    const answer = route
+    route = (url, method) => {
+      const page = new URL(url).pathname.startsWith("/web/")
+      if (page && url.toLowerCase().endsWith(ADDRESS) && silent-- > 0) return { status: 503, body: "busy" }
+      if (page && url.toLowerCase().endsWith(b)) return { status: 403, body: "Forbidden" } // every time
+      return answer(url, method)
+    }
     const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
-    for (const key of ["1", "2", "3"]) assert.equal(verdicts.get(key)!.decision, "paid by default")
-    assert.match(verdicts.get("3")!.evidence, /HTTP 403 for a copy; its pages not asked again in this round/)
-    assert.ok(!slept.includes(240), "nothing a pause would change")
+    assert.equal(verdicts.get("1")!.decision, "excluded", "no answer, then one")
+    assert.equal(verdicts.get("2")!.decision, "paid by default")
+    assert.equal(verdicts.get("3")!.decision, "excluded", "not asked after the 403 took the pages down, then asked")
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
+  })
+
+  it("gives an index answer that is no list one more round", async () => {
+    copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
+    let busy = 1
+    const answer = route
+    route = (url, method) => (new URL(url).pathname === "/cdx/search/cdx" && busy-- > 0 ? { body: "<html>busy</html>" } : answer(url, method))
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "excluded")
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
+  })
+
+  it("reads eth-labels again in the next round for the entries it could not be read for", async () => {
+    listed()
+    const listing = ethLabels
+    ethLabels = null // GitHub refuses the first time
+    const answer = route
+    route = (url, method) => {
+      const reply = answer(url, method)
+      if (new URL(url).host === "api.github.com") ethLabels = listing
+      return reply
+    }
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "excluded", "never archived, twice, and listed by eth-labels before the submission")
+    assert.match(verdict.evidence, /^eth-labels lists the public name tag "Treat: TREAT Token"/)
+    assert.equal(asked("api.github.com"), 2)
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
   })
 
   it("asks again for the entries a refusal kept from being asked, after another entry's failure", async () => {
@@ -627,7 +674,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.deepEqual(slept.filter((s) => s === 240), [240])
   })
 
-  it("asks a token's logo once in the run, whatever the rounds", async () => {
+  it("asks a token's logo once it gave its date, whatever the rounds", async () => {
     copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
     const answer = route
     route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? refusal : answer(url, method))
@@ -658,6 +705,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.ok(datedUnchecked(verdict), "a later run may decide it")
     assert.equal(slept.filter((s) => s === 240).length, 5, "five more rounds, each after a pause")
     assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 6, "its page asked once a round")
+    assert.match(verdict.evidence, /; dated in 6 rounds, 4 minutes apart; archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//, "how many rounds it had")
   })
 
   it("waits for no round that would outlast the archive's time for the run", async () => {
