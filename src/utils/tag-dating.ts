@@ -231,12 +231,12 @@ interface ArchivedReading {
 
 // The first of `copies` that is a copy of this address's page, read strictly.
 // A copy the archive redirects to another moment's is not that copy, nor one
-// it no longer has (404); any other answer is the archive failing.
+// it no longer has (404, 410); any other answer is the archive failing.
 const firstReadable = async (copies: Copy[], address: string, deadline: number): Promise<ArchivedReading | null> => {
   for (const copy of copies.slice(0, COPIES_TRIED)) {
     await sleep(COPY_PACE_SECONDS)
     const { status, text, url } = await archiveGet(`${WAYBACK}/web/${copy.timestamp}id_/${copy.original}`, deadline)
-    if (status === 404) continue
+    if (status === 404 || status === 410) continue
     if (status !== 200) throw new ArchiveUnreachable(`the Wayback Machine answered HTTP ${status} for a copy`)
     if (!url.includes(`/web/${copy.timestamp}id_/`)) continue
     const page = parseArchivedAddressPage(text, address)
@@ -671,15 +671,20 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   // stopped it for that round only) and eth-labels again if it failed, the
   // items asked least recently first, so items failing ahead of them cannot
   // keep them from their turn. An item the archive answered in full, dated
-  // again for eth-labels alone, reuses those answers. A round replaces an
-  // item's verdict only when it dates it: one still undated keeps its first.
+  // again for eth-labels alone, reuses those answers. An item's verdict is
+  // that of the last round that asked it.
   const retried = (verdict: DatingVerdict): boolean => verdict.decision === "paid by default" && RETRIED.test(verdict.evidence)
-  // an index that contradicted itself, perhaps the same way every time, is asked one more round
-  const contradictionAsked = new Set<string>()
-  const roundFor = (item: DatingItem): boolean => {
-    const verdict = out.get(item.key) as DatingVerdict
-    return retried(verdict) && !(CONTRADICTED.test(verdict.evidence) && contradictionAsked.has(item.key))
+  // an index that contradicted itself, perhaps the same way every time, is
+  // asked one more round: a second contradiction ends its rounds
+  const contradicted = new Set<string>()
+  const done = new Set<string>()
+  const noteContradiction = (key: string, verdict: DatingVerdict): void => {
+    if (!CONTRADICTED.test(verdict.evidence)) return
+    if (contradicted.has(key)) done.add(key)
+    contradicted.add(key)
   }
+  for (const item of toDate) noteContradiction(item.key, out.get(item.key) as DatingVerdict)
+  const roundFor = (item: DatingItem): boolean => retried(out.get(item.key) as DatingVerdict) && !done.has(item.key)
   const rounds = options.archiveRetryRounds ?? ARCHIVE_RETRY_ROUNDS
   const lastAsked = new Map<string, number>() // the last round that asked an item (1: the first pass)
   for (const item of toDate) if (!skipped.has(item.key)) lastAsked.set(item.key, 1)
@@ -697,7 +702,8 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     const reusing = (item: DatingItem): boolean =>
       findingsOf.has(item.key) && !/the Wayback Machine/.test((out.get(item.key) as DatingVerdict).evidence)
     const asking = again.filter((item) => !reusing(item)).length
-    const pause = Math.max(ARCHIVE_RETRY_PAUSE_SECONDS, Math.ceil((leftAloneUntil - Date.now()) / 1000))
+    // a round for eth-labels alone does not wait for the archive
+    const pause = asking > 0 ? Math.max(ARCHIVE_RETRY_PAUSE_SECONDS, Math.ceil((leftAloneUntil - Date.now()) / 1000)) : ARCHIVE_RETRY_PAUSE_SECONDS
     const needed = pause + (asking > 0 ? Math.max(ARCHIVE_ROUND_MIN_SECONDS, ARCHIVE_ROUND_SECONDS_PER_ENTRY * asking) : 60)
     if (archiveDeadline !== undefined && Date.now() + needed * 1000 >= archiveDeadline) {
       console.warn(`[explorer-dating] ${entries} left undated, and the Wayback Machine's time for the run leaves no room for another round`)
@@ -723,10 +729,8 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
         continue
       }
       lastAsked.set(item.key, round + 1)
-      if (CONTRADICTED.test((out.get(item.key) as DatingVerdict).evidence)) contradictionAsked.add(item.key)
-      // still undated: the first verdict stays, the note below saying how many rounds followed
-      if (retried(verdict)) continue
-      out.set(item.key, verdict)
+      noteContradiction(item.key, verdict)
+      out.set(item.key, verdict) // the last round that asked it gives its verdict
       if (!datedUnchecked(verdict)) decided++
     }
     console.log(`[explorer-dating] round ${round + 1}: ${decided} of ${again.length} no longer undated`)

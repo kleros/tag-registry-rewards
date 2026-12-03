@@ -232,7 +232,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(verdict.evidence, /eth-labels lists the public name tag "Treat: TREAT Token" in its copy of 2026-07-10T16:37:25Z, but the Wayback Machine's copies of the page could not be read to confirm it/)
   })
 
-  it("keeps an entry's first verdict while the rounds leave it undated (one naming its copies over a later index refusal)", async () => {
+  it("gives an entry still undated the verdict of the last round that asked it", async () => {
     copies[ADDRESS] = [["2025-01-16T09:17:35Z", true]]
     let indexes = 0
     let pages = 0
@@ -245,7 +245,31 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     }
     const verdict = (await date([item()], { archiveRetryRounds: 1 })).get("a")!
     assert.equal(verdict.decision, "paid by default")
-    assert.match(verdict.evidence, /archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//, "the copy the first pass named")
+    assert.match(
+      verdict.evidence,
+      /^tagged today \(Treat: TREAT Token\), with no dated evidence of a tag at the submission \(2026-10-04T14:33:00Z\): the Wayback Machine refuses this machine's requests \(HTTP 429, flagged as bot traffic\); still undated after 2 rounds, 4 minutes or more apart; archived copies: https:\/\/web\.archive\.org\/web\/\*\//,
+      "round 2's: its index refused"
+    )
+  })
+
+  it("ends an entry's rounds at a second contradiction of its index, the first coming in a round", async () => {
+    listed()
+    copies[ADDRESS] = [["2026-10-05T10:00:00Z", false]]
+    let refused = false
+    const answer = route
+    route = (url, method) => {
+      const parsed = new URL(url)
+      if (parsed.pathname !== "/cdx/search/cdx") return answer(url, method)
+      if (!refused) {
+        refused = true
+        return refusal // the first pass: its index refuses
+      }
+      return parsed.searchParams.get("limit") === "1" ? answer(url, method) : { body: "" } // then contradicts itself, every time
+    }
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /the Wayback Machine's index listed copies of the page when asked again; still undated after 3 rounds/)
+    assert.deepEqual(slept.filter((s) => s === 240), [240, 240], "a round after the refusal, one more after the first contradiction")
   })
 
   it("gives an index that contradicts itself every time one more round, not five", async () => {
@@ -694,11 +718,11 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.match(
       verdicts.get("2")!.evidence,
       new RegExp(
-        `its pages not asked again in this round\\); still undated after 2 rounds, 4 minutes or more apart, ` +
-          `1 of which did not ask it, the archive being down for the round or out of time; ` +
-          `archived copies: https://web\\.archive\\.org/web/20250116091735/https://etherscan\\.io/address/${B}$`
+        `the Wayback Machine refuses this machine's requests \\(HTTP 429, flagged as bot traffic\\); still undated after 2 rounds, ` +
+          `4 minutes or more apart, 1 of which did not ask it, the archive being down for the round or out of time; ` +
+          `archived copies: https://web\\.archive\\.org/web/\\*/https://etherscan\\.io/address/${B}$`
       ),
-      "round 2 asked it and its index refused: the first pass's verdict, naming its copy, stays"
+      "round 2 asked it and its index refused: round 2's verdict"
     )
   })
 
