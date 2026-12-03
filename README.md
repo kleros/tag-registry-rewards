@@ -573,16 +573,19 @@ pause, up to 5 more rounds:
   took it down;
 - the entries eth-labels could not be read for (it is read again).
 
-An entry whose copy the archive answers the same way every time (an HTTP 403)
-is not asked again. No round follows one that dated nothing and met no
-refusal or silence to wait out. A round starts only with 15 s an entry left
+An entry whose copy the archive answers the same way every time (HTTP 401,
+403, 410 or 451) is not asked again, and such an answer, that copy's own,
+does not count as the archive failing. The entries never asked come first in
+a round. No round follows one that dated nothing, asked no entry for the
+first time, and met no refusal or silence to wait out. An entry whose archive
+answered in full is not asked it again in a round for eth-labels. A round starts only with 15 s an entry left
 (5 minutes at least) of the archive's 60 minutes for the run, pauses
 included. The entries still undecided are paid by default, and their
 evidence says how many rounds they had.
 
-Token logos are asked one `HEAD` each (again in a later round only if one
-failed), and an explorer whose logos fail 3 times in a row is not asked
-again. Expect about 10 minutes for a month like October 2026 (~70 tagged or
+Token logos are asked one `HEAD` each (again in a later round only if it
+failed and the explorer's logos did not stop answering), and an explorer
+whose logos fail 3 times in a row is not asked again in the run. Expect about 10 minutes for a month like October 2026 (~70 tagged or
 unreadable entries) when the archive answers promptly, about 25 minutes when
 it refuses for a few minutes, and up to an hour, its time for the run, when
 it answers but slowly (up to 30 minutes before rounds existed); on

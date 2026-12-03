@@ -124,6 +124,7 @@ const ARCHIVE_ROUND_SECONDS_PER_ENTRY = 15
 // entry, so one request finds the copies on both sides of the submission.
 const INDEX_ROWS = 50
 const COPIES_TRIED = 3 // per side of the submission: one may be a challenge or another page
+const COPY_GONE = [401, 403, 410, 451] // a copy's answers that do not change: that copy's, not the archive failing
 const LOGO_PACE_SECONDS = 2
 const LOGO_TIMEOUT_MS = 30000
 const LOGO_GIVE_UP_AFTER = 3 // failed logos in a row, per explorer
@@ -243,7 +244,8 @@ const firstReadable = async (copies: Copy[], address: string, deadline: number):
     await sleep(COPY_PACE_SECONDS)
     const { status, text, url } = await archiveGet(`${WAYBACK}/web/${copy.timestamp}id_/${copy.original}`, deadline)
     if (status === 404) continue
-    if (status !== 200) throw new ArchiveUnreachable(`the Wayback Machine answered HTTP ${status} for a copy`)
+    // a copy it forbids or no longer serves stays so; another answer may pass
+    if (status !== 200) throw new ArchiveUnreachable(`the Wayback Machine answered HTTP ${status} for a copy`, !COPY_GONE.includes(status))
     if (!url.includes(`/web/${copy.timestamp}id_/`)) continue
     const page = parseArchivedAddressPage(text, address)
     if (!page.readable) continue
@@ -386,10 +388,18 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   // ARCHIVE_RETRY_ROUNDS); `contradicted`: those given their one more round
   // for an index answer; `waitable`: whether the round met a refusal or a
   // silence, which a pause may outlast.
+  // an item's archive findings once it answered all it was asked: a later
+  // round (for eth-labels) does not ask it again
+  const archiveSettled = new Map<string, ArchiveFindings>()
   const undated = new Set<string>()
   const contradicted = new Set<string>()
   let waitable = false
+  // the items whose index was asked (an item not asked yet comes first in a
+  // round), and the round's count of those asked for the first time
+  const asked = new Set<string>()
+  let firstAsks = 0
   const leaveFor = (key: string, passes: Passes): void => {
+    archiveSettled.delete(key) // its archive's answers are in doubt: asked again
     if (passes === true) {
       undated.add(key)
       waitable = true
@@ -412,9 +422,15 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       emptyAnswer: null,
       links: [archiveCalendar(item.host, item.address)],
     })
+    const settled = archiveSettled.get(item.key)
+    if (settled) return settled
     if (indexDown) {
       undated.add(item.key) // not asked in this round
       return unanswered(indexDown)
+    }
+    if (!asked.has(item.key)) {
+      asked.add(item.key)
+      firstAsks++
     }
     if (archiveDeadline === undefined) archiveDeadline = Date.now() + archiveBudgetMs
     const deadline = archiveDeadline
@@ -466,7 +482,10 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
       emptyAnswer,
       links: [before[0], after[0]].filter((copy): copy is Copy => copy !== undefined).map(copyLink),
     }
-    if (findings.copies === 0) return findings
+    if (findings.copies === 0) {
+      archiveSettled.set(item.key, findings)
+      return findings
+    }
     if (pagesDown) {
       undated.add(item.key) // not asked in this round
       return { ...findings, failure: pagesDown }
@@ -481,11 +500,13 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
         findings.beforeUnreadAt = newest !== null && (!findings.before || findings.before.at < newest) ? newest : null
       }
       pageFailures = 0
+      archiveSettled.set(item.key, findings)
       return findings
     } catch (err) {
       if (!(err instanceof ArchiveUnreachable)) throw err
       leaveFor(item.key, err.passes)
-      if (++pageFailures >= ARCHIVE_GIVE_UP_AFTER || err instanceof ArchiveRefuses || budgetSpent()) {
+      // a copy's own answer (passes false) is not the archive failing: it does not count
+      if (err instanceof ArchiveRefuses || budgetSpent() || (err.passes !== false && ++pageFailures >= ARCHIVE_GIVE_UP_AFTER)) {
         pagesDown = budgetSpent() ? BUDGET_SPENT : `${err.message}; its pages not asked again in this round`
         console.warn(`[explorer-dating] ${pagesDown}`)
       }
@@ -689,12 +710,15 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   const roundsOf = new Map<string, number>() // the rounds each item was dated in, from 2
   let lastDated = -1 // none yet: the first pass always gives what it left a round
   for (let round = 1; round <= rounds; round++) {
-    const again = toDate.filter((item) => undated.has(item.key))
+    // the items never asked first, so a failure that recurs cannot keep them from it
+    const again = toDate
+      .filter((item) => undated.has(item.key))
+      .sort((a, b) => Number(asked.has(a.key)) - Number(asked.has(b.key)))
     if (again.length === 0) break
-    if (lastDated === 0 && !waitable) {
+    if (lastDated === 0 && !waitable && firstAsks === 0) {
       console.warn(
-        `[explorer-dating] ${again.length} entr${again.length === 1 ? "y" : "ies"} left undated, but the last round dated none ` +
-          "and met no refusal or silence of the Wayback Machine to wait out: no more rounds"
+        `[explorer-dating] ${again.length} entr${again.length === 1 ? "y" : "ies"} left undated, but the last round dated none, ` +
+          "asked none for the first time, and met no refusal or silence of the Wayback Machine to wait out: no more rounds"
       )
       break
     }
@@ -717,11 +741,16 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
     pagesDown = ""
     pageFailures = 0
     waitable = false
+    firstAsks = 0
     if (typeof ethLabels === "string") ethLabels = undefined
     for (const item of again) {
       undated.delete(item.key)
       roundsOf.set(item.key, round + 1)
-      out.set(item.key, await dateOne(item))
+      const previous = out.get(item.key) as DatingVerdict
+      const verdict = await dateOne(item)
+      // the archive's time ran out in the round: the earlier verdict says more
+      const timedOut = datedUnchecked(verdict) && /time budget for the run is spent/.test(verdict.evidence)
+      out.set(item.key, timedOut && previous ? previous : verdict)
     }
     lastDated = again.filter((item) => !datedUnchecked(out.get(item.key) as DatingVerdict)).length
     console.log(`[explorer-dating] round ${round + 1}: ${lastDated} of ${again.length} dated`)
@@ -730,7 +759,7 @@ export const dateExplorerTags = async (items: DatingItem[], options: DatingOptio
   for (const [key, n] of Array.from(roundsOf.entries())) {
     const verdict = out.get(key) as DatingVerdict
     if (!datedUnchecked(verdict)) continue
-    const note = `; dated in ${n} rounds, ${ARCHIVE_RETRY_PAUSE_SECONDS / 60} minutes apart`
+    const note = `; still undated after ${n} rounds, ${ARCHIVE_RETRY_PAUSE_SECONDS / 60} minutes apart`
     const at = verdict.evidence.indexOf("; archived copies: ")
     out.set(key, { ...verdict, evidence: at < 0 ? verdict.evidence + note : verdict.evidence.slice(0, at) + note + verdict.evidence.slice(at) })
   }

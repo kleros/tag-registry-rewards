@@ -581,20 +581,55 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.equal(indexAsked(second), 2)
   })
 
-  it("stops the rounds after one that dated nothing and met no refusal or silence (an archive-wide 403)", async () => {
+  it("asks every entry when the archive answers each copy with a 403 (each copy's own answer), and waits for none", async () => {
     const six = Array.from({ length: 6 }, (_, i) => `0x${(i + 1).toString(16).padStart(40, "0")}`)
     for (const address of six) copies[address] = [["2025-01-16T09:17:35Z", true]]
     const answer = route
     route = (url, method) => (new URL(url).pathname.startsWith("/web/") ? { status: 403, body: "Forbidden" } : answer(url, method))
     const verdicts = await date(six.map((address, i) => item({ key: String(i + 1), address })))
-    for (const key of ["1", "2", "3", "4", "5", "6"]) assert.equal(verdicts.get(key)!.decision, "paid by default")
-    assert.deepEqual(slept.filter((s) => s === 240), [240], "round 2 asks the 4 left unasked, fails the same way on 2: no round 3")
+    for (const key of ["1", "2", "3", "4", "5", "6"]) {
+      assert.equal(verdicts.get(key)!.decision, "paid by default")
+      assert.match(verdicts.get(key)!.evidence, /its archived copies could not be read \(the Wayback Machine answered HTTP 403 for a copy\)/)
+    }
     const pagesOf = (address: string) => requests.filter((r) => r.url.includes("/web/") && r.url.endsWith(address)).length
-    assert.deepEqual(six.map(pagesOf), [1, 1, 1, 1, 0, 0])
-    assert.match(verdicts.get("5")!.evidence, /its pages not asked again in this round\); dated in 2 rounds, 4 minutes apart; archived copies: /)
+    assert.deepEqual(six.map(pagesOf), [1, 1, 1, 1, 1, 1])
+    assert.ok(!slept.includes(240))
   })
 
-  it("asks again for every entry left unasked, whatever failure came last (one that may pass, then a 403)", async () => {
+  it("asks first, in the next round, the entries a failing index kept from being asked", async () => {
+    const [b, c, d] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c", "0x496869a7575a1f907d1c5b1eca28e4e9e382afab"]
+    for (const address of [ADDRESS, b, c, d]) copies[address] = [["2025-01-16T09:17:35Z", true]]
+    const quirk = [ADDRESS, b] // their index answers are no list, every time
+    const answer = route
+    route = (url, method) => {
+      const parsed = new URL(url)
+      if (parsed.pathname === "/cdx/search/cdx" && quirk.some((a) => (parsed.searchParams.get("url") || "").toLowerCase().endsWith(a))) return { body: "<html>busy</html>" }
+      return answer(url, method)
+    }
+    const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c }), item({ key: "4", address: d })])
+    assert.equal(verdicts.get("3")!.decision, "excluded")
+    assert.equal(verdicts.get("4")!.decision, "excluded")
+    for (const key of ["1", "2"]) {
+      assert.equal(verdicts.get(key)!.decision, "paid by default")
+      assert.match(verdicts.get(key)!.evidence, /; still undated after 2 rounds, 4 minutes apart; archived copies: /)
+    }
+    assert.deepEqual(slept.filter((s) => s === 240), [240], "round 2 dates the two never asked; the quirk had its one more round")
+    const indexOf = (address: string) => requests.filter((r) => r.url.includes("/cdx/") && r.url.toLowerCase().includes(address)).length
+    assert.deepEqual([ADDRESS, b, c, d].map(indexOf), [2, 2, 1, 1])
+  })
+
+  it("stops when a round changes nothing: eth-labels down for good, the archive's answers kept", async () => {
+    listed()
+    ethLabels = null // GitHub refuses every time
+    const verdict = (await date([item()])).get("a")!
+    assert.equal(verdict.decision, "paid by default")
+    assert.match(verdict.evidence, /eth-labels could not be read \(GitHub answered HTTP 403\); still undated after 2 rounds, 4 minutes apart$/)
+    assert.deepEqual(slept.filter((s) => s === 240), [240])
+    assert.equal(asked("api.github.com"), 2, "read again in round 2")
+    assert.equal(requests.filter((r) => r.url.includes("/cdx/")).length, 1, "the archive, which answered, not asked again")
+  })
+
+  it("asks again an entry the archive did not answer, a 403 for another's copy after it taking nothing down", async () => {
     const [b, c] = ["0x29cc30f9d113b356ce408667aa6433589cecbdca", "0x1b887a14216bdeb7f8204ee6a269bd9ff73a084c"]
     for (const address of [ADDRESS, b, c]) copies[address] = [["2025-01-16T09:17:35Z", true]]
     let silent = 3 // its first copy's 3 attempts: no answer
@@ -608,7 +643,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     const verdicts = await date([item({ key: "1" }), item({ key: "2", address: b }), item({ key: "3", address: c })])
     assert.equal(verdicts.get("1")!.decision, "excluded", "no answer, then one")
     assert.equal(verdicts.get("2")!.decision, "paid by default")
-    assert.equal(verdicts.get("3")!.decision, "excluded", "not asked after the 403 took the pages down, then asked")
+    assert.equal(verdicts.get("3")!.decision, "excluded", "asked in round 1: the 403 was that copy's own answer")
     assert.deepEqual(slept.filter((s) => s === 240), [240])
   })
 
@@ -705,7 +740,7 @@ describe("tag dating: whether a tag seen today was already there at the submissi
     assert.ok(datedUnchecked(verdict), "a later run may decide it")
     assert.equal(slept.filter((s) => s === 240).length, 5, "five more rounds, each after a pause")
     assert.equal(requests.filter((r) => new URL(r.url).pathname.startsWith("/web/")).length, 6, "its page asked once a round")
-    assert.match(verdict.evidence, /; dated in 6 rounds, 4 minutes apart; archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//, "how many rounds it had")
+    assert.match(verdict.evidence, /; still undated after 6 rounds, 4 minutes apart; archived copies: https:\/\/web\.archive\.org\/web\/20250116091735\//, "how many rounds it had")
   })
 
   it("waits for no round that would outlast the archive's time for the run", async () => {
