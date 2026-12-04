@@ -56,6 +56,12 @@ export const writeFetchOutputs = async (
       { id: "latestRequestResolutionTimeIso", title: "Registered at" },
       { id: "addressTagName", title: "Address Tag Name (registry)" },
       { id: "txCount", title: "txn count" },
+      // Tokens entries counted the December 2026 way (utils/token-transfer-count.ts):
+      // the count they are paid on, before generate's cap, and where it stops.
+      { id: "submissionTimeIso", title: "Registration requested at" },
+      { id: "tokenTxCount", title: "Tokens count (Dec 2026 rule)" },
+      { id: "tokenTxCountAtLeast", title: "Tokens count stopped at cap" },
+      { id: "tokenTxCutoffBlock", title: "Tokens count cutoff block" },
     ],
   })
 
@@ -65,6 +71,10 @@ export const writeFetchOutputs = async (
     latestRequestResolutionTimeIso: new Date(
       tag.latestRequestResolutionTime * 1000
     ).toISOString(),
+    submissionTimeIso: tag.submissionTime ? new Date(tag.submissionTime * 1000).toISOString() : "",
+    tokenTxCount: tag.tokenTxCount === undefined ? "" : tag.tokenTxCount,
+    tokenTxCountAtLeast: tag.tokenTxCount === undefined ? "" : tag.tokenTxCountAtLeast ? "yes" : "no",
+    tokenTxCutoffBlock: tag.tokenTxCutoffBlock === undefined ? "" : tag.tokenTxCutoffBlock,
   }))
   await csvWriter.writeRecords(rows)
 
@@ -83,6 +93,11 @@ export const writeFetchOutputs = async (
     latestRequestResolutionTime: tag.latestRequestResolutionTime,
     isTokenOnAddressTags: tag.isTokenOnAddressTags,
     addressTagName: tag.addressTagName,
+    // an entry's own count travels with it: the gas file has one count per
+    // address, shared by every registry and entry of that address
+    ...(tag.tokenTxCount !== undefined
+      ? { tokenTxCount: tag.tokenTxCount, tokenTxCountAtLeast: !!tag.tokenTxCountAtLeast }
+      : {}),
   }))
   writeFileSync(
     `./${conf.FILES_DIR}/${generateTagsFile}`,

@@ -6,20 +6,8 @@ import { registrationLookup } from "../tag-fetch"
 import { getAddressTagExclusionReason } from "./address-tag-validation"
 import { detectPredictionMarketTokens } from "./prediction-market-detection"
 import { sleep } from "../transaction-sender"
+import { parseSinceDate } from "./runtime-helpers"
 
-// A YYYY-MM-DD (UTC) setting, parsed once at load so a typo fails at startup,
-// not after the subgraph fetch.
-const parseSinceDate = (setting: string, raw: string): Date => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
-    throw new Error(`Invalid ${setting} "${raw}". Expected YYYY-MM-DD.`)
-  }
-  const since = new Date(`${raw.trim()}T00:00:00Z`)
-  // Date would roll 2026-02-30 over to March 2: compare the parts back.
-  if (isNaN(since.getTime()) || since.toISOString().slice(0, 10) !== raw.trim()) {
-    throw new Error(`Invalid ${setting} "${raw}": not a real date.`)
-  }
-  return since
-}
 
 // The prediction-market filter applies to periods starting on or after this
 // date (YYYY-MM-DD, UTC): the rule was announced for the October 2026 period, so

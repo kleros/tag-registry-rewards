@@ -21,6 +21,7 @@ import { txCountCacheDir, txCountCacheEnabled } from "./utils/tx-count-cache"
 import { getEvmTxProvider } from "./utils/evm-enrichment"
 import { getSolanaTxProvider } from "./utils/solana-enrichment"
 import { explorerCheckSkipped } from "./utils/tag-filters"
+import { tokensTransferCountApplies, tokensTransferCountSince, tokensTxCap } from "./utils/tokens-count-rule"
 import {
   applyTagExclusions,
   ExclusionList,
@@ -306,6 +307,38 @@ const runGenerate = async (
     )
   }
   if (!sharedExclusions) warnUnmatchedExclusions(exclusions, ["submissions"])
+  // The period's rule decides how its Tokens entries are paid, and fetch and
+  // generate must agree on it: a tags file without the entries' own counts
+  // for a period under the December 2026 rule (a fetch by older code, or with
+  // another REWARD_TOKENS_TRANSFER_COUNT_SINCE) would pay the all-time counts,
+  // and one with them for an earlier period would pay the new counts.
+  if (source.periodStart && source.periodEnd) {
+    const period = { start: new Date(source.periodStart), end: new Date(source.periodEnd) }
+    const tokens = tags.filter((t) => t.registry === "tokens")
+    const withOwn = tokens.filter((t) => t.tokenTxCount !== undefined)
+    const setting = `REWARD_TOKENS_TRANSFER_COUNT_SINCE=${tokensTransferCountSince()}`
+    if (tokensTransferCountApplies(period) && withOwn.length < tokens.length) {
+      const missing = tokens.filter((t) => t.tokenTxCount === undefined)
+      throw new Error(
+        `[generate] The period starting ${source.periodStart} pays Tokens entries on the transactions that moved the ` +
+          `token (${setting}), but ${missing.length} Tokens entr${missing.length === 1 ? "y" : "ies"} of ` +
+          `${tagsFilename} carry no such count (${missing[0].id}). Fetch the period again with this code and setting.`
+      )
+    }
+    if (!tokensTransferCountApplies(period) && withOwn.length > 0) {
+      throw new Error(
+        `[generate] ${withOwn.length} Tokens entr${withOwn.length === 1 ? "y" : "ies"} of ${tagsFilename} carry the ` +
+          `December 2026 count, but the period starting ${source.periodStart} is before ${setting}. Run generate with ` +
+          "the REWARD_TOKENS_TRANSFER_COUNT_SINCE the fetch used, or fetch the period again."
+      )
+    }
+  } else if (tags.some((t) => t.registry === "tokens" && t.tokenTxCount === undefined)) {
+    console.warn(
+      `[generate] WARNING: with no period known, the Tokens rule cannot be checked: ${tagsFilename}'s Tokens entries ` +
+        "carry no own count, so they are paid on the all-time count. That is right for a period before " +
+        `REWARD_TOKENS_TRANSFER_COUNT_SINCE=${tokensTransferCountSince()}; for a later one, fetch it again before paying it.`
+    )
+  }
   // Printed and recorded: they change between periods (the Tokens weighting
   // did from October 2026), and a payout's own must be checkable.
   const formulas = {
@@ -315,7 +348,24 @@ const runGenerate = async (
   }
   console.log(`[generate] Formulas:\n  addressTags: ${formulas.addressTags}\n  tokens:      ${formulas.tokens}\n  domains:     ${formulas.domains}`)
   const rewards = await buildRewards(stipend, maxReward, tags, gasDunes)
-  const manifest = await buildCsv(rewards, { ...source, tagsFile: tagsFilename, gasFile: gasFilename, formulas })
+  // The December 2026 Tokens rule, when the fetch counted the period that way
+  // (buildRewards checked the counts and applied the cap).
+  const ownCounts = tags.filter((t) => t.registry === "tokens" && t.tokenTxCount !== undefined).length
+  const tokensCount =
+    ownCounts > 0
+      ? {
+          rule: "transactions that moved the token before its registration request (EVM), successful transactions / SOLANA_TX_DIVIDER (Solana), capped",
+          cap: tokensTxCap(),
+          entries: ownCounts,
+        }
+      : undefined
+  const manifest = await buildCsv(rewards, {
+    ...source,
+    tagsFile: tagsFilename,
+    gasFile: gasFilename,
+    formulas,
+    ...(tokensCount ? { tokensCount } : {}),
+  })
   console.log(`Transactions file (for --mode send): ${manifest.transactionsFile}`)
 }
 

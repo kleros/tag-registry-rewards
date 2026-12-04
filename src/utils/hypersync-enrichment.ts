@@ -156,7 +156,8 @@ export const requireEnvioApiToken = (): string => {
   if (!apiToken) {
     throw new Error(
       "[hypersync] ENVIO_API_TOKEN is not set. Create a free token at https://envio.dev/app/api-tokens " +
-        "and add ENVIO_API_TOKEN=<token> to .env (or set EVM_TX_PROVIDER=dune)."
+        "and add ENVIO_API_TOKEN=<token> to .env (EVM_TX_PROVIDER=dune avoids it only for periods before " +
+        "REWARD_TOKENS_TRANSFER_COUNT_SINCE, whose Tokens count reads HyperSync whatever the provider)."
     )
   }
   return apiToken
@@ -184,7 +185,9 @@ export const loadHypersync = (): HypersyncModule => {
   } catch (err) {
     throw new Error(
       "[hypersync] Could not load @envio-dev/hypersync-client, which is prebuilt for macOS and Linux only " +
-        `(on Windows, run under WSL, or set EVM_TX_PROVIDER=dune): ${message(err)}`
+        "(on Windows, run under WSL; EVM_TX_PROVIDER=dune avoids it only for periods before " +
+        "REWARD_TOKENS_TRANSFER_COUNT_SINCE, whose Tokens count reads HyperSync whatever the provider): " +
+        message(err)
     )
   }
   hypersyncModule.setLogLevel(process.env.HYPERSYNC_LOG_LEVEL || "warn")
@@ -217,9 +220,10 @@ export const getHypersyncHeight = async (chainId: string): Promise<number> => {
 // free token's headers said 15 requests per 60 s window on 2026-10-06
 // (x-ratelimit-limit 15000, cost 1000 each, whatever the page size), so
 // requests are spaced out instead of bursting into 429s.
-// HYPERSYNC_REQUESTS_PER_MINUTE=0 disables it.
+// HYPERSYNC_REQUESTS_PER_MINUTE=0 disables it. The Tokens Transfer count
+// (utils/token-transfer-count.ts) paces its requests here too.
 let nextRequestAt = 0
-const pace = async (): Promise<void> => {
+export const paceHypersync = async (): Promise<void> => {
   const perMinute = hypersyncRequestsPerMinute()
   if (!perMinute) return
   const now = Date.now()
@@ -234,7 +238,7 @@ class HypersyncScanner {
   constructor(private readonly apiToken: string) {}
 
   scan: ScanFn = async (chainId, query) => {
-    await pace()
+    await paceHypersync()
     checkDeadline() // the pacing wait can outlast --max-minutes
     const res = await this.client(chainId).get(query)
     return { nextBlock: res.nextBlock, transactions: res.data.transactions }
@@ -259,7 +263,7 @@ class HypersyncScanner {
       httpReqTimeoutMillis: 60000,
     })
     try {
-      await pace()
+      await paceHypersync()
       await client.get(mainQuery([address], Math.max(0, block - 1), Math.max(1, block), true))
     } catch (err) {
       const text = message(err)
@@ -725,7 +729,7 @@ export const countTransactionsFrom = async (
   const client = new hs.HypersyncClient({ url: hypersyncUrl(chainId), apiToken, maxNumRetries: 3 })
   let rows = 0
   for (let next = fromBlock; next < toBlock; ) {
-    await pace()
+    await paceHypersync()
     const res = await client.get({
       fromBlock: next,
       toBlock,
@@ -746,7 +750,7 @@ export const firstIndexedBlock = async (chainId: string): Promise<number | null>
   const apiToken = requireEnvioApiToken()
   const hs = loadHypersync()
   const client = new hs.HypersyncClient({ url: hypersyncUrl(chainId), apiToken, maxNumRetries: 3 })
-  await pace()
+  await paceHypersync()
   const res = await client.get({
     fromBlock: 0,
     toBlock: 100,

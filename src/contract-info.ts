@@ -6,6 +6,11 @@ export const generateContractInfos = (
   gasDunes: GasDune[]
 ): ContractInfo[] => {
   const contractInfos: ContractInfo[] = tags.map((tag) => {
+    // A Tokens entry counted the December 2026 way carries its own count (the
+    // gas file holds one count per address, the other lane's).
+    if (tag.registry === "tokens" && tag.tokenTxCount !== undefined) {
+      return { ...tag, txCount: tag.tokenTxCount }
+    }
     const isEvm = tag.tagAddress.startsWith("0x") || tag.tagAddress.startsWith("0X")
     const normalizedTagAddress = isEvm
       ? tag.tagAddress.toLowerCase().replace(/^0x/i, "")

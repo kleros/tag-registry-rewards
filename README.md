@@ -26,7 +26,9 @@ npx tsc --noEmit
 
 The EVM tx counts use `@envio-dev/hypersync-client`, a native module built for
 macOS and Linux only: on Windows, run `fetch`, `all` and `prefetch` under WSL
-(or use `EVM_TX_PROVIDER=dune`).
+(`EVM_TX_PROVIDER=dune` no longer avoids it from the November 2026 period: the
+Tokens count reads HyperSync's logs, see
+[Tokens: transactions that move the token](#tokens-transactions-that-move-the-token)).
 
 Fill `.env` values:
 
@@ -40,6 +42,10 @@ Fill `.env` values:
 - `REWARD_REDISTRIBUTE_CAPPED_TOKENS` (`true` or `false`)
 - `REWARD_REDISTRIBUTE_CAPPED_DOMAINS` (`true` or `false`)
 - `SOLANA_TX_DIVIDER` (number `>= 1`; applied in `generate` before formula evaluation)
+- `REWARD_TOKENS_TX_CAP` (optional, default `50000`) and
+  `REWARD_TOKENS_TRANSFER_COUNT_SINCE` (optional, default `2026-11-01`): the
+  Tokens count from the November 2026 period, see
+  [Tokens: transactions that move the token](#tokens-transactions-that-move-the-token)
 - `SOLANA_TX_LOOKBACK_DAYS` (`0`/empty for all-time; a positive N-day window is only supported by the Dune provider)
 - wallet settings are required only for `send`: `WALLET_PRIVATE_KEY` (commented
   out in `.env.example`) only to sign, so it can stay out of `.env` the rest of
@@ -73,11 +79,23 @@ Formula syntax:
 - Solana reducer:
   - effective `txCount` for Solana entries is `floor(txCount / SOLANA_TX_DIVIDER)` before any formula math
   - non-Solana entries are not changed
+- Tokens cap (from the November 2026 period): `token_tx` is the entry's own
+  count (transactions that moved the token before its registration request;
+  Solana: as above, after the divider), capped at `REWARD_TOKENS_TX_CAP`
+  (50,000) before any formula math, the sums included. The formula itself is
+  unchanged (`min(500, …)`, no redistribution); see
+  [Tokens: transactions that move the token](#tokens-transactions-that-move-the-token)
 
 ## Transaction counts
 
-`fetch` weights rewards by each contract's **all-time count of successful
-transactions sent to it**, counted up to the run. The counts are free:
+`fetch` weights Address Tags and Domains rewards by each contract's **all-time
+count of successful transactions sent to it**, counted up to the run, and so it
+did Tokens rewards until October 2026. From the November 2026 period, Tokens
+entries are paid on the transactions that moved the token before their
+registration request instead, capped at 50,000: see
+[Tokens: transactions that move the token](#tokens-transactions-that-move-the-token).
+The all-time count is still taken for them (it shows in the audit CSV). The
+counts are free:
 
 | | EVM (14 chains) | Solana |
 |---|---|---|
@@ -233,6 +251,98 @@ yarn start --mode verify-counts
 - it also prints a rows-per-request throughput sample, with the projected EVM
   run time
 
+### Tokens: transactions that move the token
+
+The December 2026 Scout incentives post announced it for December, and the
+team paid November 2026 on it too: from the November 2026 period, a Kleros
+Token Registry entry is paid on the transactions that move the token, not on
+the transactions sent to it:
+
+| | EVM | Solana |
+|---|---|---|
+| What counts | distinct transactions holding at least one ERC-20 `Transfer` log emitted by the token (exactly 3 topics) that moves a non-zero amount between two different addresses; approvals and other calls that move nothing do not count, and a transaction counts once however many transfers it holds | successful transactions, as before, divided by `SOLANA_TX_DIVIDER` |
+| Up to | blocks stamped before the entry's registration request (the first block stamped at or after it is left out) | the run, as before |
+| Cap | 50,000 (`REWARD_TOKENS_TX_CAP`) | 50,000, after the divider |
+| Floor | none | none |
+
+The formula, pool and 500 PNK cap per entry are unchanged, with no
+redistribution in Tokens. The post cuts only EVM counts at the registration
+request: a Solana entry still counts its transactions up to the run, as
+before. Address Tags and Domains entries keep the all-time count above. Earlier periods keep the count they were paid on
+(`REWARD_TOKENS_TRANSFER_COUNT_SINCE`, default `2026-11-01`), so re-running one
+reproduces it. `fetch` and `generate` must run with the same setting:
+`generate` refuses a period under the rule whose Tokens entries carry no own
+count, and own counts for a period before it. November 2026's counts were
+computed with scripts
+(`files/november generation with new token formula/how-this-was-built/`); the
+pipeline reproduces its 63 EVM counts and cutoff blocks exactly.
+
+**How it is counted.** `fetch` (and `prefetch`) runs one HyperSync log query
+per chain for all of its Tokens entries at once (the `Transfer` topic, no
+join), page after page, each token cut at its own block. That block is found
+from HyperSync's block timestamps (no public RPC) and checked:
+`timestamp(cutoff - 1) < request time <= timestamp(cutoff)`. A token stops
+being scanned when its count reaches the cap: its count is then "at least
+50,000" (`Tokens count stopped at cap` in the audit CSV), which the cap makes
+exact. `generate` refuses a cap above the point where a fetch stopped; fetch
+again with the new cap, and the scan resumes from there.
+
+**Where it shows.** `<runId>_full.csv` gives each Tokens entry's registration
+request, its count, whether the scan stopped at the cap and its cutoff block,
+next to the all-time `txn count`. `<runId>_generate_tags.json` carries the
+count per entry (`tokenTxCount`, `tokenTxCountAtLeast`): the gas file keeps one
+count per address, the all-time one. `generate` caps the count, prints how many
+entries reached the cap and records the rule in its manifest (`tokensCount`);
+the rewards CSV's `Tx count` is the capped count. The fetch manifest's
+`enrichment.tokensTransferCount` records the definition, the cap and, per
+chain, the range of cutoff blocks, the requests and the log rows.
+
+**Cache.** A count up to a block days in the past never changes, so a finished
+count is cached for good (`evm-transfers-<chain>.json` in the tx-count cache)
+and never asked again: a prefetch in the month finishes the entries registered
+so far, and regenerating or refetching a month costs nothing. An interrupted
+scan resumes from its last page. The cache's key is the count's definition, not
+the cap, so raising the cap resumes a count where it stopped.
+
+**Provider.** HyperSync, whatever `EVM_TX_PROVIDER` says (no other source is
+wired for this count): it needs `ENVIO_API_TOKEN` even with
+`EVM_TX_PROVIDER=dune`. Its requests share the other lane's pacing
+(`HYPERSYNC_REQUESTS_PER_MINUTE`) and `--max-minutes`. A failed request is
+retried, paced, with a fresh client (8 attempts of up to 90 s). The run stops,
+writing nothing, on a Tokens entry without its registration request time in
+the indexer, an archive that does not reach a request yet or holds it within
+its last `HYPERSYNC_REORG_MARGIN_BLOCKS` (200: too recent to count up to for
+good; a registered entry's request is days old), or a page that holds anything
+it did not ask for.
+
+**Run time.** November 2026's 63 EVM Tokens entries, on 8 chains, took about
+22 minutes counted cold on the free tier (2026-12-04): about 135 log requests,
+most of them dense pages on Robinhood Chain and Base, plus one to four requests
+per cutoff block (fewer once a chain has a few). The count shares the all-time
+lane's rate budget (`HYPERSYNC_REQUESTS_PER_MINUTE`), so on a cold fetch the
+two add up. Everything counted stays cached: a mid-month `prefetch` does most
+of it early, and regenerating or refetching a month costs nothing.
+
+**Known limits.** The count is right only when the registered address itself
+emits the ERC-20 `Transfer` of every movement. Check these by hand if one is
+submitted (none was by November 2026):
+
+- counted too low: a pure ERC-777, ERC-1155 or ERC-721 contract, or an
+  implementation registered in place of its proxy (0); a WETH9-style wrapper or
+  a token that mints or burns without the event; a HyperCore-linked token on
+  HyperEVM (its HyperCore credits are system transactions, which HyperSync does
+  not return);
+- counted too high, bounded by the cap: zkSync Era's base token `0x…800A` (fee
+  payments and refunds, failed transactions included), Arc's USDC system
+  emitter, a Celo fee currency;
+- counted 0: a token whose `Transfer` event indexes nothing or its amount too
+  (1 or 4 topics). `fetch` warns about an entry counted 0 whose token emitted
+  such logs.
+
+No second source checks these counts automatically yet: `verify-counts` does
+not cover them. November 2026's counts were spot-checked against public
+`eth_getLogs` (4 of 4 matched).
+
 ## Quick start (last month)
 
 When `--start` and `--end` are omitted, `fetch` and `filter-check` automatically calculate the previous calendar month. So to generate rewards for the most recent period:
@@ -369,6 +479,9 @@ What it does:
 - enriches EVM and Solana rows (see [Transaction counts](#transaction-counts)):
   - `txn count`
   - Solana holders (tokens only)
+  - from the November 2026 period, each Tokens entry's own count: the
+    transactions that moved the token before its registration request (see
+    [Tokens: transactions that move the token](#tokens-transactions-that-move-the-token))
 - filters out Solana token rows with holders `< 5000`: owners holding a
   non-zero balance. Until November 2026 every open token account counted,
   empty ones too, which passed tokens with 1,100–4,800 real holders on 5,800–24,000

@@ -45,6 +45,20 @@ export const envInt = (name: string, fallback: number): number => {
   return value
 }
 
+// A YYYY-MM-DD (UTC) setting (the date a rule starts from), parsed at load so
+// a typo fails at startup, not after the subgraph fetch.
+export const parseSinceDate = (setting: string, raw: string): Date => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw.trim())) {
+    throw new Error(`Invalid ${setting} "${raw}". Expected YYYY-MM-DD.`)
+  }
+  const since = new Date(`${raw.trim()}T00:00:00Z`)
+  // Date would roll 2026-02-30 over to March 2: compare the parts back.
+  if (isNaN(since.getTime()) || since.toISOString().slice(0, 10) !== raw.trim()) {
+    throw new Error(`Invalid ${setting} "${raw}": not a real date.`)
+  }
+  return since
+}
+
 export const chunk = <T>(items: T[], size: number): T[][] => {
   const out: T[][] = []
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size))

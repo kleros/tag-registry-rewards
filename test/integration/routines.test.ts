@@ -1,7 +1,7 @@
 import { after, afterEach, before, beforeEach, describe, it } from "node:test"
 import { strict as assert } from "assert"
 import { join } from "path"
-import { Tag } from "../../src/types"
+import { EnrichedTag, Tag } from "../../src/types"
 import { BudgetExceededError, isBudgetExceeded } from "../../src/utils/runtime-helpers"
 import { captureConsole, CapturedConsole } from "../support/console"
 import { setEnv, withEnv } from "../support/env"
@@ -285,7 +285,7 @@ describe("enrichTags: the two lanes", () => {
         solanaFinished = true
         return { byKey: {}, provenance: { provider: "rpc", definition: "x" } }
       },
-      () => assert.rejects(routines.enrichTags(tags), /Transaction counts failed, no output was written.*EVM: hypersync down/s)
+      () => assert.rejects(routines.enrichTags(tags, PERIOD), /Transaction counts failed, no output was written.*EVM: hypersync down/s)
     )
     assert.ok(solanaFinished)
   })
@@ -296,8 +296,99 @@ describe("enrichTags: the two lanes", () => {
         throw new BudgetExceededError()
       },
       async () => ({ byKey: {}, provenance: { provider: "rpc", definition: "x" } }),
-      () => assert.rejects(routines.enrichTags(tags), (err: unknown) => isBudgetExceeded(err))
+      () => assert.rejects(routines.enrichTags(tags, PERIOD), (err: unknown) => isBudgetExceeded(err))
     )
+  })
+})
+
+describe("enrichTags: the December 2026 Tokens count", () => {
+  const DECEMBER = { start: new Date("2026-12-01T00:00:00Z"), end: new Date("2027-01-01T00:00:00Z") }
+  const REQUESTED = unix("2026-12-10T00:00:00Z")
+  const SOL_TOKEN = solanaAddress("DecToken")
+  const base = { submitter: evmAddress(1), latestRequestResolutionTime: REQUESTED + 302400, isTokenOnAddressTags: false, addressTagName: "" }
+  const tags = [
+    { ...base, id: "evm-token", registry: "tokens", chain: "1", tagAddress: evmAddress(0xc1), submissionTime: REQUESTED },
+    { ...base, id: "sol-token", registry: "tokens", chain: SOLANA_CHAIN, tagAddress: SOL_TOKEN, submissionTime: REQUESTED },
+    { ...base, id: "contract", registry: "addressTags", chain: "1", tagAddress: evmAddress(0xc4), submissionTime: REQUESTED },
+  ] as Tag[]
+  const transferLane = require("../../src/utils/token-transfer-count")
+  const evmResult = async () => ({
+    byChain: { "1": { [evmAddress(0xc1)]: { txCount: 18319 }, [evmAddress(0xc4)]: { txCount: 5 } } },
+    provenance: { provider: "dune", definition: "x" },
+  })
+  const solanaResult = async () => ({
+    byKey: { [`${SOLANA_CHAIN}:tokens:${SOL_TOKEN}`]: { txCount: 7_000_000, totalHolders: 9000 } },
+    provenance: { provider: "rpc", definition: "x" },
+  })
+  const provenance = { since: "2026-12-01", definition: "d", cap: 50000, provider: "hypersync", cutoffs: "c", solana: "s", chains: [] }
+  const run = async (period: typeof DECEMBER, transfers: (entries: unknown[]) => Promise<unknown>) => {
+    const real = { evm: evmLane.enrichAllEvmAddresses, solana: solanaLane.enrichSolanaTagsBatch, transfers: transferLane.countTokenTransfers }
+    evmLane.enrichAllEvmAddresses = evmResult
+    solanaLane.enrichSolanaTagsBatch = solanaResult
+    transferLane.countTokenTransfers = transfers
+    try {
+      return await withEnv({ ENVIO_API_TOKEN: "test-token" }, () => routines.enrichTags(tags, period))
+    } finally {
+      evmLane.enrichAllEvmAddresses = real.evm
+      solanaLane.enrichSolanaTagsBatch = real.solana
+      transferLane.countTokenTransfers = real.transfers
+    }
+  }
+
+  it("pays the period's Tokens entries on their own count, and records how it was taken", async () => {
+    let asked: unknown[] = []
+    const res = await run(DECEMBER, async (entries) => {
+      asked = entries
+      return { byKey: { "evm-token": { count: 370, atLeast: false, cutoffBlock: 24000123 } }, provenance }
+    })
+    assert.deepEqual(asked, [{ key: "evm-token", chainId: "1", address: evmAddress(0xc1), submissionTime: REQUESTED }])
+    const byId = (id: string) => res.enrichedTags.find((t) => t.id === id) as EnrichedTag
+    const token = byId("evm-token")
+    assert.deepEqual([token.txCount, token.tokenTxCount, token.tokenTxCountAtLeast, token.tokenTxCutoffBlock], [18319, 370, false, 24000123])
+    const sol = byId("sol-token")
+    assert.deepEqual([sol.txCount, sol.tokenTxCount, sol.tokenTxCountAtLeast], [7_000_000, 7_000_000, false])
+    assert.equal(byId("contract").tokenTxCount, undefined)
+    assert.deepEqual(res.enrichment.tokensTransferCount, provenance)
+  })
+
+  it("leaves an earlier period's Tokens entries on the all-time count", async () => {
+    const res = await run(PERIOD, async () => assert.fail("the Transfer count was asked for"))
+    assert.ok(res.enrichedTags.every((t) => t.tokenTxCount === undefined))
+    assert.equal(res.enrichment.tokensTransferCount, undefined)
+  })
+
+  it("stops without outputs when the Transfer count fails, once the other lanes are done", async () => {
+    await assert.rejects(
+      run(DECEMBER, async () => {
+        throw new Error("[transfers] chain 1: no progress at block 7")
+      }),
+      /Transaction counts failed, no output was written.*EVM: \[transfers\] chain 1: no progress/s
+    )
+  })
+
+  it("reports both causes when both EVM counts fail", async () => {
+    const real = { evm: evmLane.enrichAllEvmAddresses, solana: solanaLane.enrichSolanaTagsBatch, transfers: transferLane.countTokenTransfers }
+    evmLane.enrichAllEvmAddresses = async () => {
+      await new Promise((r) => setTimeout(r, 20)) // fails after the Transfer count
+      throw new Error("main lane: hypersync down on chain 10")
+    }
+    solanaLane.enrichSolanaTagsBatch = solanaResult
+    transferLane.countTokenTransfers = async () => {
+      throw new Error("[transfers] chain 1: no progress at block 7")
+    }
+    try {
+      await withEnv({ ENVIO_API_TOKEN: "test-token" }, () =>
+        assert.rejects(routines.enrichTags(tags, DECEMBER), /main lane: hypersync down on chain 10\n {2}\[transfers\] chain 1: no progress at block 7/)
+      )
+    } finally {
+      evmLane.enrichAllEvmAddresses = real.evm
+      solanaLane.enrichSolanaTagsBatch = real.solana
+      transferLane.countTokenTransfers = real.transfers
+    }
+  })
+
+  it("stops when an entry's Transfer count is missing", async () => {
+    await assert.rejects(run(DECEMBER, async () => ({ byKey: {}, provenance })), /No Transfer count returned for 1:0x0+c1 \(item evm-token\)/)
   })
 })
 

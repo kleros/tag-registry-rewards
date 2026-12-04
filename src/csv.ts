@@ -47,6 +47,7 @@ export interface GenerateSource {
   tagsFile?: string
   gasFile?: string
   formulas?: GenerateManifest["formulas"]
+  tokensCount?: GenerateManifest["tokensCount"]
 }
 
 const buildCsv = async (rewards: Reward[], source: GenerateSource = {}): Promise<GenerateManifest> => {
@@ -131,6 +132,7 @@ const buildCsv = async (rewards: Reward[], source: GenerateSource = {}): Promise
     ...(source.tagsFile ? { tagsFile: source.tagsFile } : {}),
     ...(source.gasFile ? { gasFile: source.gasFile } : {}),
     ...(source.formulas ? { formulas: source.formulas } : {}),
+    ...(source.tokensCount ? { tokensCount: source.tokensCount } : {}),
     rewardsFile,
     transactionsFile: `${filename}.json`,
   }

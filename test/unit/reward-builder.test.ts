@@ -241,4 +241,79 @@ describe("generateContractInfos: matching tags to tx counts", () => {
     const [info] = generateContractInfos([tag], [{ chain: "10", address: tag.tagAddress.slice(2), tx_count: 3 }])
     assert.deepEqual(info, { ...tag, txCount: 3 })
   })
+
+  it("takes a Tokens entry's own count (the December 2026 rule) over the address's gas row, and only for Tokens", () => {
+    const address = evmAddress(0x70c)
+    const gas = [{ chain: "1", address: address.slice(2), tx_count: 777 }]
+    const token = makeTag({ registry: "tokens", tagAddress: address, tokenTxCount: 12 })
+    const tagged = makeTag({ registry: "addressTags", tagAddress: address, tokenTxCount: 12 })
+    const [t, a] = generateContractInfos([token, tagged], gas)
+    assert.equal(t.txCount, 12)
+    assert.equal(a.txCount, 777)
+    assert.equal(generateContractInfos([makeTag({ registry: "tokens", tokenTxCount: 0 })], [])[0].txCount, 0)
+  })
+})
+
+describe("buildRewards: the December 2026 Tokens count", () => {
+  // Tokens entries fetched with their own count (Tag.tokenTxCount); the gas
+  // row of the same address holds the other lane's count, which they ignore.
+  const own = (count: number, extra: Partial<Tag> = {}) =>
+    withCount(makeTag({ registry: "tokens", tokenTxCount: count, tokenTxCountAtLeast: false, ...extra }), 999999)
+  const shareFormula = "reward_pool*token_tx/total_txns_with_all_contracts"
+  const countOf = (rewards: Reward[], tag: Tag): number => {
+    const reward = rewards.find((r) => r.id === tag.id)
+    assert.ok(reward)
+    return reward.contractInfo.txCount
+  }
+
+  it("pays a Tokens entry on its own count, capped at REWARD_TOKENS_TX_CAP", async () => {
+    const big = own(80000)
+    const capped = own(50001, { tokenTxCountAtLeast: true })
+    const small = own(25000)
+    const rewards = await withEnv({ REWARD_FORMULA_TOKENS: shareFormula, SOLANA_TX_DIVIDER: "1000" }, () =>
+      build([big, capped, small], PNK(1250))
+    )
+    assert.deepEqual([countOf(rewards, big.tag), countOf(rewards, capped.tag), countOf(rewards, small.tag)], [50000, 50000, 25000])
+    assert.deepEqual([amountOf(rewards, big.tag), amountOf(rewards, capped.tag), amountOf(rewards, small.tag)], ["500.0", "500.0", "250.0"])
+    assert.ok(logs.has("REWARD_TOKENS_TX_CAP=50000: 2 at the cap"))
+  })
+
+  it("caps Solana entries after SOLANA_TX_DIVIDER", async () => {
+    const sol = own(70_000_000, { chain: SOLANA_CHAIN, tagAddress: solanaAddress("CapSol") })
+    const sol2 = own(20_000_000, { chain: SOLANA_CHAIN, tagAddress: solanaAddress("CapSolTwo") })
+    const rewards = await withEnv({ REWARD_FORMULA_TOKENS: shareFormula, SOLANA_TX_DIVIDER: "1000" }, () => build([sol, sol2], PNK(700)))
+    assert.deepEqual([countOf(rewards, sol.tag), countOf(rewards, sol2.tag)], [50000, 20000])
+  })
+
+  it("follows a lower or higher cap", async () => {
+    const a = own(30000)
+    const low = await withEnv({ REWARD_FORMULA_TOKENS: shareFormula, REWARD_TOKENS_TX_CAP: "20000" }, () => build([a, own(10)], PNK(100)))
+    assert.equal(countOf(low, a.tag), 20000)
+    const high = await withEnv({ REWARD_FORMULA_TOKENS: shareFormula, REWARD_TOKENS_TX_CAP: "100000" }, () => build([a, own(10)], PNK(100)))
+    assert.equal(countOf(high, a.tag), 30000)
+  })
+
+  it("refuses a cap above where the fetch stopped counting", async () => {
+    const stopped = own(50003, { tokenTxCountAtLeast: true })
+    await withEnv({ REWARD_TOKENS_TX_CAP: "60000" }, () =>
+      assert.rejects(build([stopped]), /counted only up to 50003 transactions .*below REWARD_TOKENS_TX_CAP=60000/)
+    )
+  })
+
+  it("refuses a tags file that mixes the two counts", async () => {
+    const plain = withCount(makeTag({ registry: "tokens" }), 10)
+    await assert.rejects(build([own(5), plain]), /mixes Tokens counts: 1 entries carry their own count .*and 1 do not/)
+  })
+
+  it("refuses an invalid cap", async () => {
+    await withEnv({ REWARD_TOKENS_TX_CAP: "0" }, () => assert.rejects(build([own(5)]), /Invalid REWARD_TOKENS_TX_CAP="0"/))
+    await withEnv({ REWARD_TOKENS_TX_CAP: "5e4.5" }, () => assert.rejects(build([own(5)]), /Invalid REWARD_TOKENS_TX_CAP/))
+  })
+
+  it("leaves earlier periods as they were paid: no own count, no cap", async () => {
+    const before = withCount(makeTag({ registry: "tokens" }), 80000)
+    const other = withCount(makeTag({ registry: "tokens" }), 20000)
+    const rewards = await withEnv({ REWARD_FORMULA_TOKENS: shareFormula }, () => build([before, other], PNK(1000)))
+    assert.deepEqual([countOf(rewards, before.tag), countOf(rewards, other.tag)], [80000, 20000])
+  })
 })

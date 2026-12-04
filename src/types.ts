@@ -1,4 +1,5 @@
 import { BigNumber } from "ethers"
+import type { TokensTransferCountInfo } from "./utils/token-transfer-count"
 
 export interface Prop {
   value: string
@@ -48,6 +49,15 @@ export interface Tag {
   submissionTime?: number
   isTokenOnAddressTags: boolean
   addressTagName: string
+  // Tokens entries of the periods counted the December 2026 way
+  // (utils/token-transfer-count.ts) carry their own count, which generate
+  // takes instead of the per-address count of the gas file, then caps at
+  // REWARD_TOKENS_TX_CAP: on EVM chains the transactions that moved the token
+  // before the registration request, on Solana the successful signatures
+  // (before SOLANA_TX_DIVIDER). `tokenTxCountAtLeast`: the EVM scan stopped
+  // at the cap, so the count is at least this.
+  tokenTxCount?: number
+  tokenTxCountAtLeast?: boolean
 }
 
 export interface ChainConfig {
@@ -62,7 +72,13 @@ export interface ChainConfig {
 export interface EnrichedTag extends Tag {
   chainCaip2: string
   namespaceId: "eip155" | "solana"
+  // The all-time count of successful transactions sent to the address (the
+  // gas file's): what Address Tags and Domains entries are paid on, and
+  // Tokens entries of the periods before the December 2026 count.
   txCount: number
+  // EVM Tokens entries counted the December 2026 way: the first block left
+  // out of their count (the first stamped at or after the registration request).
+  tokenTxCutoffBlock?: number
 }
 
 export interface FetchManifest {
@@ -112,6 +128,9 @@ export interface FetchEnrichmentInfo {
       note?: string
     }>
   }
+  // The December 2026 Kleros Token Registry count, for the periods it applies
+  // to (utils/token-transfer-count.ts).
+  tokensTransferCount?: TokensTransferCountInfo
   solana: {
     provider: string
     definition: string
@@ -276,6 +295,10 @@ export interface GenerateManifest {
   // The REWARD_FORMULA_* settings the rewards were computed with (they change
   // between periods: the Tokens weighting did from October 2026).
   formulas?: { addressTags: string; tokens: string; domains: string }
+  // Under the December 2026 rule (from the November 2026 period): the Tokens entries paid on their own count
+  // (transactions that moved the token, before the registration request), and
+  // the cap applied to it.
+  tokensCount?: { rule: string; cap: number; entries: number }
   rewardsFile: string
   transactionsFile: string
 }
