@@ -180,6 +180,35 @@ describe("writeFetchOutputs", () => {
     assert.equal(csv[0][9], "txn count")
     assert.equal(csv[1][2], "Address Tags")
   })
+
+  it("carries a Tokens entry's own count (December 2026 rule) to generate, the gas row keeping the address's", async () => {
+    const token = enriched({
+      registry: "tokens",
+      chain: "8453",
+      tagAddress: evmAddress(0x70ce),
+      txCount: 18319, // transactions sent to it: approvals included
+      submissionTime: 1794580785,
+      tokenTxCount: 370,
+      tokenTxCountAtLeast: false,
+      tokenTxCutoffBlock: 53945447,
+    })
+    const busy = enriched({ registry: "tokens", chain: "8453", tagAddress: evmAddress(0x70cf), txCount: 9, tokenTxCount: 50003, tokenTxCountAtLeast: true, tokenTxCutoffBlock: 1 })
+    const other = enriched({ chain: "8453", tagAddress: evmAddress(0xa7) })
+    const manifest = await writeFetchOutputs("78", [token, busy, other], 0, PERIOD)
+    const tags = readJson(file(manifest.generateTagsFile))
+    assert.deepEqual([tags[0].tokenTxCount, tags[0].tokenTxCountAtLeast], [370, false])
+    assert.deepEqual([tags[1].tokenTxCount, tags[1].tokenTxCountAtLeast], [50003, true])
+    assert.ok(!("tokenTxCount" in tags[2]), "entries counted the other way carry nothing new")
+    assert.equal(readJson(file(manifest.generateGasFile))[0].tx_count, 18319)
+    const csv = readCsv(file("78_full.csv"))
+    const col = (title: string) => csv[0].indexOf(title)
+    assert.equal(csv[1][col("Tokens count (Dec 2026 rule)")], "370")
+    assert.equal(csv[1][col("Tokens count stopped at cap")], "no")
+    assert.equal(csv[1][col("Tokens count cutoff block")], "53945447")
+    assert.equal(csv[1][col("Registration requested at")], "2026-11-13T14:39:45.000Z")
+    assert.equal(csv[2][col("Tokens count stopped at cap")], "yes")
+    assert.equal(csv[3][col("Tokens count (Dec 2026 rule)")], "")
+  })
 })
 
 describe("writeFilterCheckOutput", () => {

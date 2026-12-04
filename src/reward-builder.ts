@@ -4,6 +4,7 @@ import { BigNumber } from "ethers"
 import { humanizeAmount } from "./transaction-sender"
 import { formatEther } from "ethers/lib/utils"
 import conf from "./config"
+import { tokensTxCap } from "./utils/tokens-count-rule"
 
 const FORMULA_SCALE = BigNumber.from("1000000000000000000")
 const SOLANA_CHAIN_ID = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"
@@ -448,6 +449,54 @@ const getSolanaTxDivider = (): number => {
   return value
 }
 
+// The December 2026 Kleros Token Registry rule: a Tokens entry fetched with
+// its own count (Tag.tokenTxCount) is paid on that count, capped at
+// REWARD_TOKENS_TX_CAP after SOLANA_TX_DIVIDER, so that a few very active
+// tokens cannot take most of the pool. Entries of earlier periods carry no
+// such count and are left as they were paid. Exported for the tests.
+export const capTokensCounts = (contractInfos: ContractInfo[]): ContractInfo[] => {
+  const tokens = contractInfos.filter((ci) => ci.registry === "tokens")
+  const own = tokens.filter((ci) => ci.tokenTxCount !== undefined)
+  if (own.length === 0) return contractInfos
+  // A fetch counts all of a period's Tokens entries one way: a mix means the
+  // tags file was edited or assembled from two fetches.
+  if (own.length !== tokens.length) {
+    const other = tokens.find((ci) => ci.tokenTxCount === undefined) as ContractInfo
+    throw new Error(
+      `[generate] The tags file mixes Tokens counts: ${own.length} entries carry their own count (the December 2026 ` +
+        `rule) and ${tokens.length - own.length} do not (${other.id}). Fetch the period again.`
+    )
+  }
+  const cap = tokensTxCap()
+  for (const ci of own) {
+    const count = ci.tokenTxCount as number
+    if (!Number.isSafeInteger(count) || count < 0) {
+      throw new Error(`[generate] Tokens entry ${ci.id} has an invalid count ${count}.`)
+    }
+    // A count the scan stopped at the cap is only known to be at least that:
+    // a cap above it needs the count carried further.
+    if (ci.tokenTxCountAtLeast && count < cap) {
+      throw new Error(
+        `[generate] Tokens entry ${ci.id} was counted only up to ${count} transactions (the cap when it was fetched), ` +
+          `below REWARD_TOKENS_TX_CAP=${cap}. Fetch the period again with this cap.`
+      )
+    }
+  }
+  let atCap = 0
+  const capped = contractInfos.map((ci) => {
+    if (ci.registry !== "tokens") return ci
+    if (ci.txCount < cap) return ci
+    atCap++
+    return { ...ci, txCount: cap }
+  })
+  console.log(
+    `[generate] Tokens: ${own.length} entries paid on their own count (transactions that moved the token before ` +
+      `the registration request; Solana: successful transactions / SOLANA_TX_DIVIDER), capped at ` +
+      `REWARD_TOKENS_TX_CAP=${cap}: ${atCap} at the cap.`
+  )
+  return capped
+}
+
 const contractInfosToRewards = (
   contractInfos: ContractInfo[],
   stipend: BigNumber,
@@ -566,7 +615,7 @@ export const buildRewards = async (
   const redistributionModes = getRegistryRedistributionModes()
   const solanaTxDivider = getSolanaTxDivider()
   const contractInfosRaw = generateContractInfos(tags, gasDunes)
-  const contractInfos =
+  const contractInfosDivided =
     solanaTxDivider === 1
       ? contractInfosRaw
       : contractInfosRaw.map((ci) => {
@@ -582,6 +631,7 @@ export const buildRewards = async (
       `[generate] Applied SOLANA_TX_DIVIDER=${solanaTxDivider} to Solana entries before formula evaluation.`
     )
   }
+  const contractInfos = capTokensCounts(contractInfosDivided)
 
   const tagRewards = contractInfosToRewards(
     contractInfos.filter((ci) => ci.registry === "addressTags"),

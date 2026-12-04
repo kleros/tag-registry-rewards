@@ -110,6 +110,56 @@ describe("CLI generate", () => {
     assert.equal(res.code, 1)
     assert.match(res.stderr, /No latest fetch manifest found/)
   })
+
+  // A December 2026 fetch whose two Tokens entries carry their own count, or not.
+  const decemberWorkdir = (ownCounts: boolean) => {
+    const dir = freshDir("cli-")
+    const own = (count: number) => (ownCounts ? { tokenTxCount: count, tokenTxCountAtLeast: count >= 50000 } : {})
+    const tags = [
+      makeTag({ registry: "tokens", chain: "8453", submitter: evmAddress(0xa1), ...own(80000) }),
+      makeTag({ registry: "tokens", chain: "8453", submitter: evmAddress(0xa2), ...own(370) }),
+    ]
+    writeJson(join(dir, "files", "1796000000000_generate_tags.json"), tags)
+    writeJson(join(dir, "files", "1796000000000_generate_gas.json"), tags.map((t) => ({ chain: t.chain, address: t.tagAddress.slice(2), tx_count: 18319 })))
+    const manifest = {
+      runId: "1796000000000",
+      periodStart: "2026-12-01T00:00:00.000Z",
+      periodEnd: "2027-01-01T00:00:00.000Z",
+      generateTagsFile: "1796000000000_generate_tags.json",
+      generateGasFile: "1796000000000_generate_gas.json",
+    }
+    writeJson(join(dir, "files", "1796000000000_fetch_manifest.json"), manifest)
+    writeJson(join(dir, "files", "latest_fetch_manifest.json"), manifest)
+    return dir
+  }
+
+  it("pays a December 2026 period's Tokens entries on their own count, capped, and records the rule", async () => {
+    const cwd = decemberWorkdir(true)
+    const res = await runCli(["--mode", "generate"], { cwd })
+    assert.equal(res.code, 0, res.output)
+    assert.match(res.stdout, /Tokens: 2 entries paid on their own count .*REWARD_TOKENS_TX_CAP=50000: 1 at the cap/s)
+    const manifest = readJson(join(cwd, "files", "latest_generate_manifest.json"))
+    assert.deepEqual([manifest.tokensCount.cap, manifest.tokensCount.entries], [50000, 2])
+    const csv = readFileSync(join(cwd, "files", `${manifest.runId}.csv`), "utf8")
+    assert.match(csv, /,50000,/)
+    assert.match(csv, /,370,/)
+  })
+
+  it("refuses a December 2026 tags file whose Tokens entries carry no own count", async () => {
+    const cwd = decemberWorkdir(false)
+    const res = await runCli(["--mode", "generate"], { cwd })
+    assert.equal(res.code, 1, res.output)
+    assert.match(res.stderr, /pays Tokens entries on the transactions that moved the token .*but 2 Tokens entries of 1796000000000_generate_tags\.json carry no such count/s)
+    const old = await runCli(["--mode", "generate"], { cwd, env: { REWARD_TOKENS_TRANSFER_COUNT_SINCE: "2027-01-01" } })
+    assert.equal(old.code, 0, "with the rule moved, the period is paid on the earlier count")
+  })
+
+  it("refuses own counts for a period the rule does not cover, unless generate is told the fetch's setting", async () => {
+    const cwd = decemberWorkdir(true)
+    const res = await runCli(["--mode", "generate"], { cwd, env: { REWARD_TOKENS_TRANSFER_COUNT_SINCE: "2027-01-01" } })
+    assert.equal(res.code, 1, res.output)
+    assert.match(res.stderr, /2 Tokens entries of 1796000000000_generate_tags\.json carry the December 2026 count, but the period starting 2026-12-01T00:00:00\.000Z is before REWARD_TOKENS_TRANSFER_COUNT_SINCE=2027-01-01/)
+  })
 })
 
 describe("CLI send, end to end", () => {
